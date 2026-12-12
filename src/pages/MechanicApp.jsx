@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { useShop } from "@/context/ShopContext";
 import { Wrench, LogOut, CheckCircle2, Play, Flag } from "lucide-react";
 import { toast } from "sonner";
 
@@ -11,6 +12,7 @@ const STATUS_FLOW = [
 ];
 
 export default function MechanicApp() {
+  const { shop } = useShop();
   const [token, setToken] = useState(localStorage.getItem("mech_token") || "");
   const [pin, setPin] = useState("");
   const [me, setMe] = useState(null);
@@ -23,9 +25,8 @@ export default function MechanicApp() {
         headers: { Authorization: `Bearer ${token}` },
       });
       setMe(data.me);
-      setJobs(data.jobs);
-    } catch (e) {
-      // Invalid token → clear
+      setJobs(data.jobs || []);
+    } catch {
       localStorage.removeItem("mech_token");
       setToken("");
     }
@@ -62,13 +63,18 @@ export default function MechanicApp() {
   const advance = async (jc) => {
     const st = STATUS_FLOW.find((s) => s.key === jc.status);
     if (!st?.next) return;
-    await api.post(
-      `/mechanic/jobs/${jc.id}/status`,
-      { status: st.next },
-      { headers: { Authorization: `Bearer ${token}` } },
-    );
-    toast.success(`Marked ${st.nextLabel}`);
-    load();
+    try {
+      await api.post(
+        `/mechanic/jobs/${jc.id}/status`,
+        { status: st.next },
+        { headers: { Authorization: `Bearer ${token}` } },
+      );
+      toast.success(`Marked ${st.nextLabel}`);
+      load();
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      toast.error(typeof detail === "string" ? detail : "Failed to update job status");
+    }
   };
 
   if (!token) {
@@ -80,7 +86,7 @@ export default function MechanicApp() {
           </div>
           <div>
             <div className="font-display font-black text-xl tracking-tight uppercase">
-              Garage OS
+              {shop?.name || "Workshop"}
             </div>
             <div className="text-xs font-mono-tab text-slate-400 uppercase tracking-widest">
               Mechanic App
@@ -124,13 +130,14 @@ export default function MechanicApp() {
       <header className="bg-slate-900 text-white px-4 py-3 sticky top-0 z-10 flex items-center justify-between">
         <div>
           <div className="text-[10px] font-mono-tab uppercase tracking-widest text-slate-400">
-            My Jobs
+            My Jobs · {shop?.name || "Workshop"}
           </div>
           <div className="font-display font-black text-lg uppercase tracking-tight">
             {me?.name}
           </div>
         </div>
         <button
+          type="button"
           onClick={logout}
           data-testid="mech-logout"
           className="inline-flex items-center gap-1 border border-white/40 text-white/90 px-2 py-1.5 text-xs font-bold uppercase tracking-wider rounded-sm hover:bg-white/10"
@@ -174,11 +181,24 @@ export default function MechanicApp() {
                   {jc.complaints}
                 </div>
               )}
+              {Array.isArray(jc.scratch_map) && jc.scratch_map.length > 0 && (
+                <div className="flex flex-wrap gap-1 mt-2">
+                  {jc.scratch_map.map((z) => (
+                    <span
+                      key={z}
+                      className="text-[10px] font-mono-tab uppercase bg-red-50 text-red-700 border border-red-200 px-1.5 py-0.5 rounded-sm"
+                    >
+                      {z}
+                    </span>
+                  ))}
+                </div>
+              )}
               <div className="mt-2 flex items-center gap-3 text-[11px] font-mono-tab uppercase tracking-wider text-slate-500">
-                FUEL {jc.fuel_level}%
+                FUEL {jc.fuel_level ?? 50}%
               </div>
               {st?.next && (
                 <button
+                  type="button"
                   onClick={() => advance(jc)}
                   data-testid={`mech-advance-${jc.id}`}
                   className="mt-3 w-full bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-sm font-bold uppercase tracking-wider text-sm"

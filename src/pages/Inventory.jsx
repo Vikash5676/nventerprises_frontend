@@ -13,6 +13,7 @@ import {
   Download,
   Pencil,
   Printer,
+  Barcode,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -28,17 +29,64 @@ const empty = {
   barcode: "",
 };
 
+function generateInternalBarcode() {
+  const num = Math.floor(100000000000 + Math.random() * 900000000000);
+  return `29${String(num).slice(0, 11)}`;
+}
+
+function parseCSVLine(line) {
+  const result = [];
+  let cur = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"' && line[i + 1] === '"') {
+        cur += '"';
+        i += 1;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        cur += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      result.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  result.push(cur.trim());
+  return result;
+}
+
+function escapeCSVCell(val) {
+  const str = String(val ?? "");
+  if (/[",\n\r]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
 export default function Inventory() {
   const [items, setItems] = useState([]);
   const [q, setQ] = useState("");
   const [showForm, setShowForm] = useState(false);
   const [editId, setEditId] = useState(null);
   const [form, setForm] = useState(empty);
+  const [labelItem, setLabelItem] = useState(null);
+  const [labelCount, setLabelCount] = useState(4);
   const searchRef = useRef(null);
 
   const load = async () => {
-    const { data } = await api.get("/inventory", { params: q ? { q } : {} });
-    setItems(data);
+    try {
+      const { data } = await api.get("/inventory", { params: q ? { q } : {} });
+      setItems(data || []);
+    } catch {
+      toast.error("Failed to load inventory");
+    }
   };
 
   useEffect(() => {
@@ -46,10 +94,11 @@ export default function Inventory() {
     searchRef.current?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
   useEffect(() => {
     const t = setTimeout(load, 200);
     return () => clearTimeout(t);
-    // eslint-disable-next-line
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q]);
 
   const setF = (k, v) => setForm((f) => ({ ...f, [k]: v }));
@@ -63,26 +112,45 @@ export default function Inventory() {
   const submit = async (e) => {
     e.preventDefault();
     try {
+      const payload = {
+        ...form,
+        name: form.name.trim(),
+        stock: Math.max(0, Number(form.stock) || 0),
+        unit_price: Math.max(0, Number(form.unit_price) || 0),
+        low_stock_threshold: Math.max(0, Number(form.low_stock_threshold) || 0),
+        gst_rate: Number(form.gst_rate) || 0,
+        barcode: form.barcode?.trim() ? form.barcode.trim() : null,
+      };
+      if (!payload.name) {
+        toast.error("Item name is required");
+        return;
+      }
       if (editId) {
-        await api.put(`/inventory/${editId}`, form);
-        toast.success(`Updated ${form.name}`);
+        await api.put(`/inventory/${editId}`, payload);
+        toast.success(`Updated ${payload.name}`);
       } else {
-        await api.post("/inventory", form);
-        toast.success(`Added ${form.name}`);
+        await api.post("/inventory", payload);
+        toast.success(`Added ${payload.name}`);
       }
       setForm(empty);
       setEditId(null);
       setShowForm(false);
       load();
-    } catch {
-      toast.error("Save failed");
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      toast.error(typeof detail === "string" ? detail : "Save failed");
     }
   };
 
   const remove = async (id) => {
     if (!window.confirm("Delete this item?")) return;
-    await api.delete(`/inventory/${id}`);
-    load();
+    try {
+      await api.delete(`/inventory/${id}`);
+      toast.success("Item deleted");
+      load();
+    } catch {
+      toast.error("Failed to delete item");
+    }
   };
 
   const handlePrint = () => {
@@ -114,30 +182,89 @@ export default function Inventory() {
         "18",
         "8901030100011",
       ],
-      [
-        "General Service",
-        "labor",
-        "998714",
-        "0",
-        "450",
-        "0",
-        "-",
-        "18",
-        "",
-      ],
+      ["General Service", "labor", "998714", "0", "450", "0", "-", "18", ""],
     ];
 
-    const csvContent =
-      "data:text/csv;charset=utf-8," +
-      [headers.join(","), ...sampleRows.map((e) => e.join(","))].join("\n");
+    const csvString = [
+      headers.map(escapeCSVCell).join(","),
+      ...sampleRows.map((row) => row.map(escapeCSVCell).join(",")),
+    ].join("\n");
 
-    const encodedUri = encodeURI(csvContent);
+    const blob = new Blob([csvString], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
+    link.href = url;
     link.setAttribute("download", "inventory_import_template.csv");
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleCSVImport = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const lines = text.split(/\r?\n/).filter((l) => l.trim());
+      if (lines.length < 2) {
+        toast.error("CSV appears empty");
+        return;
+      }
+      const headers = parseCSVLine(lines[0]).map((h) => h.toLowerCase());
+      const rows = lines
+        .slice(1)
+        .map((line) => {
+          const cols = parseCSVLine(line);
+          const obj = {};
+          headers.forEach((h, i) => {
+            obj[h] = cols[i] ?? "";
+          });
+          const rawType = (obj.item_type || obj.type || "part").toLowerCase();
+          return {
+            name: obj.name || obj["part name"] || "",
+            item_type: rawType === "labor" ? "labor" : "part",
+            hsn_sac: obj.hsn_sac || obj.hsn || "",
+            stock: Math.max(0, Number(obj.stock || 0)),
+            unit_price: Math.max(0, Number(obj.unit_price || obj.price || 0)),
+            low_stock_threshold: Math.max(
+              0,
+              Number(obj.low_stock_threshold || obj.threshold || 5),
+            ),
+            rack_location: obj.rack_location || obj.rack || "",
+            gst_rate: Number(obj.gst_rate || obj.gst || 18),
+            barcode: obj.barcode ? String(obj.barcode).trim() : null,
+          };
+        })
+        .filter((r) => r.name.trim());
+
+      if (rows.length === 0) {
+        toast.error("No valid rows with a part/service name found");
+        return;
+      }
+
+      const { data } = await api.post("/inventory/bulk_import", {
+        rows,
+        upsert_by_barcode: true,
+      });
+      toast.success(
+        `Imported: ${data.created} created, ${data.updated} updated`,
+      );
+      load();
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      toast.error(typeof detail === "string" ? detail : "Import failed");
+    } finally {
+      e.target.value = "";
+    }
+  };
+
+  const openLabelModal = (item) => {
+    const code = item.barcode?.trim()
+      ? item.barcode.trim()
+      : generateInternalBarcode();
+    setLabelItem({ ...item, barcode: code });
+    setLabelCount(4);
   };
 
   const lowCount = items.filter(
@@ -168,53 +295,11 @@ export default function Inventory() {
                 type="file"
                 accept=".csv,text/csv"
                 className="hidden"
-                onChange={async (e) => {
-                  const file = e.target.files?.[0];
-                  if (!file) return;
-                  const text = await file.text();
-                  const lines = text.split(/\r?\n/).filter((l) => l.trim());
-                  if (lines.length < 2) return toast.error("CSV appears empty");
-                  const headers = lines[0]
-                    .split(",")
-                    .map((h) => h.trim().toLowerCase());
-                  const rows = lines
-                    .slice(1)
-                    .map((line) => {
-                      const cols = line.split(",").map((c) => c.trim());
-                      const obj = {};
-                      headers.forEach((h, i) => (obj[h] = cols[i] ?? ""));
-                      return {
-                        name: obj.name || obj["part name"] || "",
-                        item_type: obj.item_type || "part",
-                        hsn_sac: obj.hsn_sac || obj.hsn || "",
-                        stock: Number(obj.stock || 0),
-                        unit_price: Number(obj.unit_price || obj.price || 0),
-                        low_stock_threshold: Number(
-                          obj.low_stock_threshold || obj.threshold || 5,
-                        ),
-                        rack_location: obj.rack_location || obj.rack || "",
-                        gst_rate: Number(obj.gst_rate || obj.gst || 18),
-                        barcode: obj.barcode || null,
-                      };
-                    })
-                    .filter((r) => r.name);
-                  try {
-                    const { data } = await api.post("/inventory/bulk_import", {
-                      rows,
-                      upsert_by_barcode: true,
-                    });
-                    toast.success(
-                      `Imported: ${data.created} created, ${data.updated} updated`,
-                    );
-                    load();
-                  } catch {
-                    toast.error("Import failed");
-                  }
-                  e.target.value = "";
-                }}
+                onChange={handleCSVImport}
               />
             </label>
             <button
+              type="button"
               data-testid="new-item-btn"
               onClick={() => {
                 setForm(empty);
@@ -235,6 +320,7 @@ export default function Inventory() {
           </div>
         }
       />
+
       <div className="bg-white border border-slate-300 rounded-sm p-3 mb-4 flex items-center gap-3">
         <Search className="w-4 h-4 text-slate-500 shrink-0" />
         <input
@@ -248,6 +334,7 @@ export default function Inventory() {
         />
         {q && (
           <button
+            type="button"
             onClick={() => setQ("")}
             className="text-slate-500 hover:text-slate-900 shrink-0"
           >
@@ -255,6 +342,72 @@ export default function Inventory() {
           </button>
         )}
       </div>
+
+      {labelItem && (
+        <div className="bg-white border border-slate-900 rounded-sm p-4 mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div>
+              <div className="text-[10px] font-mono-tab uppercase tracking-widest text-slate-500">
+                Barcode Sticker Sheet
+              </div>
+              <h2 className="font-display font-bold text-base uppercase text-slate-900">
+                {labelItem.name} · {labelItem.barcode}
+              </h2>
+            </div>
+            <div className="flex items-center gap-2">
+              <label className="text-xs font-mono-tab uppercase text-slate-700">
+                Copies:
+                <input
+                  type="number"
+                  min="1"
+                  max="40"
+                  value={labelCount}
+                  onChange={(e) =>
+                    setLabelCount(
+                      Math.min(40, Math.max(1, Number(e.target.value) || 1)),
+                    )
+                  }
+                  className="ml-2 w-16 border border-slate-300 rounded-sm px-2 py-1 text-right"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1 bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 text-xs font-bold uppercase tracking-wider rounded-sm"
+              >
+                <Printer className="w-3.5 h-3.5" /> Print Labels
+              </button>
+              <button
+                type="button"
+                onClick={() => setLabelItem(null)}
+                className="border border-slate-300 text-slate-700 px-2.5 py-1.5 text-xs font-bold uppercase rounded-sm hover:bg-slate-50"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {Array.from({ length: labelCount }).map((_, idx) => (
+              <div
+                key={idx}
+                className="border border-slate-400 rounded-sm p-2 text-center bg-slate-50"
+              >
+                <div className="text-[10px] font-bold text-slate-900 truncate">
+                  {labelItem.name}
+                </div>
+                <div className="font-mono-tab text-xs font-black tracking-widest my-1">
+                  *{labelItem.barcode}*
+                </div>
+                <div className="text-[10px] font-mono-tab text-slate-600">
+                  {formatINR(labelItem.unit_price)} ·{" "}
+                  {labelItem.rack_location || "—"}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {showForm && (
         <form
           onSubmit={submit}
@@ -277,7 +430,11 @@ export default function Inventory() {
                   key={t}
                   type="button"
                   onClick={() => setF("item_type", t)}
-                  className={`flex-1 py-2 text-xs font-bold uppercase ${form.item_type === t ? "bg-slate-900 text-white" : "bg-white text-slate-700"}`}
+                  className={`flex-1 py-2 text-xs font-bold uppercase ${
+                    form.item_type === t
+                      ? "bg-slate-900 text-white"
+                      : "bg-white text-slate-700"
+                  }`}
                 >
                   {t === "part" ? "Part / Goods" : "Labor / Service"}
                 </button>
@@ -296,6 +453,8 @@ export default function Inventory() {
               <F label="Stock">
                 <input
                   type="number"
+                  min="0"
+                  step="0.5"
                   className="input font-mono-tab"
                   value={form.stock}
                   onChange={(e) => setF("stock", Number(e.target.value))}
@@ -304,6 +463,7 @@ export default function Inventory() {
               <F label="Low-Stock Threshold">
                 <input
                   type="number"
+                  min="0"
                   className="input font-mono-tab"
                   value={form.low_stock_threshold}
                   onChange={(e) =>
@@ -320,17 +480,28 @@ export default function Inventory() {
                 />
               </F>
               <F label="Barcode">
-                <input
-                  className="input font-mono-tab"
-                  value={form.barcode || ""}
-                  onChange={(e) => setF("barcode", e.target.value)}
-                />
+                <div className="flex gap-1.5">
+                  <input
+                    className="input font-mono-tab flex-1"
+                    value={form.barcode || ""}
+                    onChange={(e) => setF("barcode", e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setF("barcode", generateInternalBarcode())}
+                    className="border border-slate-900 text-slate-900 px-2.5 rounded-sm text-[10px] font-bold uppercase tracking-wider hover:bg-slate-100 shrink-0"
+                    title="Generate internal barcode"
+                  >
+                    Gen
+                  </button>
+                </div>
               </F>
             </>
           )}
           <F label="Unit Price (₹)">
             <input
               type="number"
+              min="0"
               step="0.01"
               className="input font-mono-tab"
               value={form.unit_price}
@@ -369,6 +540,7 @@ export default function Inventory() {
           <style>{`.input{width:100%;border:1px solid #cbd5e1;border-radius:2px;background:white;padding:8px 10px;color:#0f172a;outline:none}.input:focus{border-color:#0f172a;box-shadow:0 0 0 1px #0f172a}`}</style>
         </form>
       )}
+
       <div className="bg-white border border-slate-300 rounded-sm">
         <div className="overflow-auto">
           <table className="sharp text-sm" data-testid="inv-table">
@@ -405,7 +577,11 @@ export default function Inventory() {
                     </td>
                     <td>
                       <span
-                        className={`text-[10px] uppercase font-bold tracking-widest px-1.5 py-0.5 rounded-sm border ${i.item_type === "labor" ? "border-blue-300 bg-blue-50 text-blue-800" : "border-slate-300 bg-slate-100 text-slate-700"}`}
+                        className={`text-[10px] uppercase font-bold tracking-widest px-1.5 py-0.5 rounded-sm border ${
+                          i.item_type === "labor"
+                            ? "border-blue-300 bg-blue-50 text-blue-800"
+                            : "border-slate-300 bg-slate-100 text-slate-700"
+                        }`}
                       >
                         {i.item_type === "labor" ? "Labor" : "Part"}
                       </span>
@@ -432,7 +608,18 @@ export default function Inventory() {
                             <AlertTriangle className="w-3 h-3" /> Low
                           </span>
                         )}
+                        {i.item_type === "part" && (
+                          <button
+                            type="button"
+                            onClick={() => openLabelModal(i)}
+                            className="text-slate-400 hover:text-slate-900 transition-colors"
+                            title="Print barcode labels"
+                          >
+                            <Barcode className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         <button
+                          type="button"
                           onClick={() => startEdit(i)}
                           className="text-slate-400 hover:text-blue-600 transition-colors"
                           title="Edit item"
@@ -441,6 +628,7 @@ export default function Inventory() {
                           <Pencil className="w-3.5 h-3.5" />
                         </button>
                         <button
+                          type="button"
                           onClick={() => remove(i.id)}
                           className="text-slate-400 hover:text-red-600 transition-colors"
                           title="Delete item"
