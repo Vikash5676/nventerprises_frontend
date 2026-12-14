@@ -68,7 +68,8 @@ body {
 
 /* Thermal print preview */
 .thermal-receipt {
-    width: 302px; /* 80mm */
+    width: 302px;
+    /* 80mm */
     background: white;
     color: #0f172a;
     font-family: "JetBrains Mono", monospace;
@@ -87,29 +88,55 @@ body {
 /* Print rules */
 @media print {
     @page {
-        size: 80mm auto;
-        margin: 4mm;
+        margin: 8mm;
     }
-    body * {
-        visibility: hidden;
-    }
-    .print-area,
-    .print-area * {
-        visibility: visible;
-    }
-    .print-area {
-        position: absolute;
-        left: 0;
-        top: 0;
-        width: 100%;
-    }
+
     .no-print {
         display: none !important;
     }
-    .thermal-receipt {
+
+    /* When a page explicitly marks a .print-area container, print only that area */
+    body.has-print-area * {
+        visibility: hidden;
+    }
+
+    body.has-print-area .print-area,
+    body.has-print-area .print-area * {
+        visibility: visible;
+    }
+
+    body.has-print-area .print-area {
+        position: static;
+        width: 100%;
+    }
+
+    /* Thermal receipt overrides when printing a receipt */
+    .print-area .thermal-receipt {
         border: none;
         padding: 0;
         width: 100%;
+    }
+
+    /* Barcode sticker sheet print mode */
+    body.printing-labels * {
+        visibility: hidden;
+    }
+
+    body.printing-labels #barcode-print-sheet,
+    body.printing-labels #barcode-print-sheet * {
+        visibility: visible;
+    }
+
+    body.printing-labels #barcode-print-sheet {
+        position: static;
+        width: 100%;
+        background: white;
+        padding: 0;
+    }
+
+    body.printing-labels .barcode-sticker {
+        break-inside: avoid;
+        page-break-inside: avoid;
     }
 }
 
@@ -117,6 +144,7 @@ body {
 .kanban-col::-webkit-scrollbar {
     width: 6px;
 }
+
 .kanban-col::-webkit-scrollbar-thumb {
     background: #cbd5e1;
 }
@@ -126,12 +154,14 @@ table.sharp {
     border-collapse: collapse;
     width: 100%;
 }
+
 table.sharp th,
 table.sharp td {
     border-bottom: 1px solid #e2e8f0;
     text-align: left;
     padding: 8px 12px;
 }
+
 table.sharp thead th {
     background: #f1f5f9;
     text-transform: uppercase;
@@ -141,6 +171,7 @@ table.sharp thead th {
     font-weight: 700;
     border-bottom: 1px solid #cbd5e1;
 }
+
 table.sharp tbody tr:hover {
     background: #f8fafc;
 }
