@@ -26,14 +26,18 @@ export default function Purchases() {
   const [showPurchase, setShowPurchase] = useState(false);
 
   const load = async () => {
-    const [s, p, i] = await Promise.all([
-      api.get("/suppliers"),
-      api.get("/purchases"),
-      api.get("/inventory"),
-    ]);
-    setSuppliers(s.data);
-    setPurchases(p.data);
-    setItems(i.data.filter((x) => x.item_type === "part"));
+    try {
+      const [s, p, i] = await Promise.all([
+        api.get("/suppliers"),
+        api.get("/purchases"),
+        api.get("/inventory"),
+      ]);
+      setSuppliers(s.data || []);
+      setPurchases(p.data || []);
+      setItems((i.data || []).filter((x) => x.item_type === "part"));
+    } catch {
+      toast.error("Failed to load purchases data");
+    }
   };
 
   useEffect(() => {
@@ -59,21 +63,31 @@ export default function Purchases() {
 
   const saveSupplier = async (e) => {
     e.preventDefault();
-    if (editingSupplierId) {
-      await api.put(`/suppliers/${editingSupplierId}`, supplierForm);
-      toast.success("Supplier updated");
-    } else {
-      await api.post("/suppliers", supplierForm);
-      toast.success("Supplier added");
+    try {
+      if (editingSupplierId) {
+        await api.put(`/suppliers/${editingSupplierId}`, supplierForm);
+        toast.success("Supplier updated");
+      } else {
+        await api.post("/suppliers", supplierForm);
+        toast.success("Supplier added");
+      }
+      resetSupplierForm();
+      load();
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      toast.error(typeof detail === "string" ? detail : "Failed to save supplier");
     }
-    resetSupplierForm();
-    load();
   };
 
   const removeSupplier = async (id) => {
     if (!window.confirm("Delete supplier?")) return;
-    await api.delete(`/suppliers/${id}`);
-    load();
+    try {
+      await api.delete(`/suppliers/${id}`);
+      toast.success("Supplier deleted");
+      load();
+    } catch {
+      toast.error("Failed to delete supplier");
+    }
   };
 
   const addLine = () =>
@@ -109,17 +123,22 @@ export default function Purchases() {
       toast.error("Pick supplier and at least one line");
       return;
     }
-    await api.post("/purchases", purchaseForm);
-    toast.success("Purchase logged, stock updated, expense recorded");
-    setPurchaseForm({
-      supplier_id: "",
-      invoice_no: "",
-      lines: [],
-      paid_amount: 0,
-      notes: "",
-    });
-    setShowPurchase(false);
-    load();
+    try {
+      await api.post("/purchases", purchaseForm);
+      toast.success("Purchase logged, stock updated, expense recorded");
+      setPurchaseForm({
+        supplier_id: "",
+        invoice_no: "",
+        lines: [],
+        paid_amount: 0,
+        notes: "",
+      });
+      setShowPurchase(false);
+      load();
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      toast.error(typeof detail === "string" ? detail : "Failed to save purchase");
+    }
   };
 
   return (
@@ -130,6 +149,7 @@ export default function Purchases() {
         actions={
           <div className="flex gap-2 flex-wrap">
             <button
+              type="button"
               onClick={() => {
                 if (showSupplier && editingSupplierId) {
                   resetSupplierForm();
@@ -144,6 +164,7 @@ export default function Purchases() {
               <Plus className="inline w-3 h-3 mr-1" /> Supplier
             </button>
             <button
+              type="button"
               onClick={() => setShowPurchase((v) => !v)}
               className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 text-xs font-bold uppercase tracking-wider rounded-sm transition-colors"
               data-testid="new-purchase-btn"
@@ -419,13 +440,16 @@ export default function Purchases() {
                       {s.gstin || "—"}
                     </td>
                     <td
-                      className={`text-right font-mono-tab font-bold ${s.payable_balance > 0 ? "text-red-700" : "text-slate-900"}`}
+                      className={`text-right font-mono-tab font-bold ${
+                        s.payable_balance > 0 ? "text-red-700" : "text-slate-900"
+                      }`}
                     >
                       {formatINR(s.payable_balance)}
                     </td>
                     <td className="text-right">
                       <div className="flex items-center justify-end gap-2">
                         <button
+                          type="button"
                           onClick={() => handleEditSupplier(s)}
                           className="text-slate-400 hover:text-blue-600"
                           title="Edit Supplier"
@@ -433,6 +457,7 @@ export default function Purchases() {
                           <Pencil className="w-3.5 h-3.5" />
                         </button>
                         <button
+                          type="button"
                           onClick={() => removeSupplier(s.id)}
                           className="text-slate-400 hover:text-red-600"
                           title="Delete Supplier"
@@ -475,7 +500,7 @@ export default function Purchases() {
                 {purchases.map((p) => (
                   <tr key={p.id}>
                     <td className="font-mono-tab">
-                      {p.created_at.slice(0, 10)}
+                      {(p.created_at || "").slice(0, 10)}
                     </td>
                     <td className="font-semibold">
                       {p.supplier_name}
@@ -490,7 +515,9 @@ export default function Purchases() {
                       {formatINR(p.total)}
                     </td>
                     <td
-                      className={`text-right font-mono-tab ${p.balance > 0 ? "text-red-700" : "text-emerald-700"}`}
+                      className={`text-right font-mono-tab ${
+                        p.balance > 0 ? "text-red-700" : "text-emerald-700"
+                      }`}
                     >
                       {formatINR(p.balance)}
                     </td>

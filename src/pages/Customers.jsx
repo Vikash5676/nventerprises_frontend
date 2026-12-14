@@ -1,34 +1,97 @@
 import { useEffect, useState } from "react";
 import { api, formatINR } from "@/lib/api";
+import { useShop } from "@/context/ShopContext";
 import { PageHeader, Plate } from "@/components/app/ui";
-import { Users, MessageCircle, X, Search } from "lucide-react";
+import { Users, MessageCircle, X, Search, Wallet } from "lucide-react";
 import { toast } from "sonner";
 
 export default function Customers() {
+  const { shop } = useShop();
   const [customers, setCustomers] = useState([]);
   const [q, setQ] = useState("");
   const [selected, setSelected] = useState(null);
   const [ledger, setLedger] = useState(null);
+  const [payAmount, setPayAmount] = useState("");
+  const [payMode, setPayMode] = useState("cash");
+  const [settling, setSettling] = useState(false);
 
   const load = async () => {
-    const { data } = await api.get("/customers");
-    setCustomers(data);
+    try {
+      const { data } = await api.get("/customers");
+      setCustomers(data || []);
+    } catch {
+      toast.error("Failed to load customers");
+    }
   };
+
   useEffect(() => {
     load();
   }, []);
 
+  const loadLedger = async (phone) => {
+    if (!phone) {
+      setLedger(null);
+      return;
+    }
+    try {
+      const { data } = await api.get(`/customers/${encodeURIComponent(phone)}/ledger`);
+      setLedger(data);
+    } catch {
+      toast.error("Failed to load customer ledger");
+    }
+  };
+
   const open = async (c) => {
     setSelected(c);
-    if (!c.phone) return;
-    const { data } = await api.get(`/customers/${encodeURIComponent(c.phone)}/ledger`);
-    setLedger(data);
+    setPayAmount("");
+    await loadLedger(c.phone);
+  };
+
+  const settleUdhaar = async (e) => {
+    e.preventDefault();
+    if (!selected?.phone) {
+      toast.error("Customer phone is required to record payment");
+      return;
+    }
+    const amt = Number(payAmount) || 0;
+    if (amt <= 0) {
+      toast.error("Enter a valid payment amount greater than 0");
+      return;
+    }
+    if (amt > Number(selected.total_udhaar || 0) + 0.01) {
+      toast.error("Payment exceeds pending udhaar");
+      return;
+    }
+    setSettling(true);
+    try {
+      await api.post(`/customers/${encodeURIComponent(selected.phone)}/settle`, {
+        amount: amt,
+        mode: payMode,
+      });
+      toast.success(`Recorded ${formatINR(amt)} udhaar payment`);
+      setPayAmount("");
+      await load();
+      const { data } = await api.get("/customers");
+      const refreshedList = data || [];
+      setCustomers(refreshedList);
+      const updatedCust = refreshedList.find((item) => item.phone === selected.phone);
+      if (updatedCust) {
+        setSelected(updatedCust);
+      }
+      await loadLedger(selected.phone);
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      toast.error(typeof detail === "string" ? detail : "Failed to settle udhaar");
+    } finally {
+      setSettling(false);
+    }
   };
 
   const remind = (c) => {
-    const msg = `Namaste ${c.name},%0AApka Ranchi Motors ka udhaar ${formatINR(
-      c.total_udhaar,
-    )} pending hai. Please clear soon. Dhanyavaad!`;
+    const shopLabel = shop?.name || "Workshop";
+    const msg = `Namaste ${c.name || "Customer"},%0AApka ${encodeURIComponent(
+      shopLabel,
+    )} ka udhaar ${formatINR(c.total_udhaar)} pending hai. Please clear soon. Dhanyavaad!`;
     const phone = (c.phone || "").replace(/\D/g, "");
     if (!phone) return toast.error("No phone number");
     window.open(`https://wa.me/91${phone}?text=${msg}`, "_blank");
@@ -40,11 +103,11 @@ export default function Customers() {
     return (
       (c.name || "").toLowerCase().includes(s) ||
       (c.phone || "").includes(q) ||
-      c.vehicle_numbers.some((v) => v.toLowerCase().includes(s))
+      (c.vehicle_numbers || []).some((v) => v.toLowerCase().includes(s))
     );
   });
 
-  const totalUdhaar = customers.reduce((s, c) => s + c.total_udhaar, 0);
+  const totalUdhaar = customers.reduce((s, c) => s + Number(c.total_udhaar || 0), 0);
 
   return (
     <div className="p-4 sm:p-6 md:p-8">
@@ -64,7 +127,11 @@ export default function Customers() {
           className="flex-1 bg-transparent focus:outline-none font-mono-tab tracking-wide text-slate-900 min-w-0"
         />
         {q && (
-          <button onClick={() => setQ("")} className="text-slate-500 hover:text-slate-900 shrink-0">
+          <button
+            type="button"
+            onClick={() => setQ("")}
+            className="text-slate-500 hover:text-slate-900 shrink-0"
+          >
             <X className="w-4 h-4" />
           </button>
         )}
@@ -88,8 +155,10 @@ export default function Customers() {
               <tbody>
                 {filtered.map((c, idx) => (
                   <tr
-                    key={idx}
-                    className={`cursor-pointer ${selected?.phone === c.phone ? "bg-slate-100" : ""}`}
+                    key={`${c.phone}-${idx}`}
+                    className={`cursor-pointer ${
+                      selected?.phone === c.phone ? "bg-slate-100" : ""
+                    }`}
                     onClick={() => open(c)}
                     data-testid={`cust-row-${idx}`}
                   >
@@ -102,13 +171,17 @@ export default function Customers() {
                     <td className="font-mono-tab hidden sm:table-cell">{c.phone || "—"}</td>
                     <td>
                       <div className="flex flex-wrap gap-1">
-                        {c.vehicle_numbers.slice(0, 2).map((v) => (
+                        {(c.vehicle_numbers || []).slice(0, 2).map((v) => (
                           <Plate key={v}>{v}</Plate>
                         ))}
-                        {c.vehicle_numbers.length > 2 && (
-                          <span className="text-[10px] text-slate-500">+{c.vehicle_numbers.length - 2}</span>
+                        {(c.vehicle_numbers || []).length > 2 && (
+                          <span className="text-[10px] text-slate-500">
+                            +{c.vehicle_numbers.length - 2}
+                          </span>
                         )}
-                        {c.vehicle_numbers.length === 0 && <span className="text-slate-400">—</span>}
+                        {(c.vehicle_numbers || []).length === 0 && (
+                          <span className="text-slate-400">—</span>
+                        )}
                       </div>
                     </td>
                     <td className="text-right font-mono-tab">{c.invoice_count}</td>
@@ -125,6 +198,7 @@ export default function Customers() {
                     <td>
                       {c.total_udhaar > 0 && c.phone && (
                         <button
+                          type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             remind(c);
@@ -132,7 +206,8 @@ export default function Customers() {
                           data-testid={`cust-remind-${idx}`}
                           className="inline-flex items-center gap-1 text-[11px] border border-green-600 text-green-700 hover:bg-green-50 rounded-sm px-2 py-1 font-bold uppercase tracking-wider"
                         >
-                          <MessageCircle className="w-3 h-3" /> <span className="hidden sm:inline">Remind</span>
+                          <MessageCircle className="w-3 h-3" />{" "}
+                          <span className="hidden sm:inline">Remind</span>
                         </button>
                       )}
                     </td>
@@ -158,6 +233,7 @@ export default function Customers() {
             </div>
             {selected && (
               <button
+                type="button"
                 onClick={() => {
                   setSelected(null);
                   setLedger(null);
@@ -169,12 +245,14 @@ export default function Customers() {
             )}
           </div>
           {!selected && (
-            <div className="p-6 text-slate-500 text-sm">Select a customer to view invoices & job history.</div>
+            <div className="p-6 text-slate-500 text-sm">
+              Select a customer to view invoices & job history.
+            </div>
           )}
           {selected && (
             <div className="p-4">
               <div className="text-xs uppercase tracking-widest text-slate-500 font-mono-tab">
-                {selected.phone}
+                {selected.phone || "Walk-in (no phone)"}
               </div>
               <div className="font-display font-black text-lg sm:text-xl text-slate-900 uppercase">
                 {selected.name || "—"}
@@ -187,14 +265,65 @@ export default function Customers() {
                   tone={selected.total_udhaar > 0 ? "red" : "slate"}
                 />
               </div>
+
+              {selected.total_udhaar > 0 && selected.phone && (
+                <form
+                  onSubmit={settleUdhaar}
+                  className="border border-slate-200 bg-slate-50 rounded-sm p-3 mb-4 space-y-2"
+                >
+                  <div className="text-[10px] font-bold uppercase tracking-widest text-slate-700 flex items-center gap-1">
+                    <Wallet className="w-3 h-3" /> Receive Udhaar Payment
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      max={selected.total_udhaar}
+                      value={payAmount}
+                      onChange={(e) => setPayAmount(e.target.value)}
+                      placeholder="Amount (₹)"
+                      className="flex-1 border border-slate-300 bg-white rounded-sm px-2 py-1.5 text-xs font-mono-tab"
+                    />
+                    <select
+                      value={payMode}
+                      onChange={(e) => setPayMode(e.target.value)}
+                      className="border border-slate-300 bg-white rounded-sm px-2 py-1.5 text-xs font-mono-tab"
+                    >
+                      <option value="cash">Cash</option>
+                      <option value="upi">UPI</option>
+                    </select>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPayAmount(String(selected.total_udhaar))}
+                      className="text-[10px] font-bold uppercase tracking-wider underline text-slate-600 hover:text-slate-900"
+                    >
+                      Fill Full ({formatINR(selected.total_udhaar)})
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={settling}
+                      className="bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider rounded-sm disabled:opacity-60"
+                    >
+                      {settling ? "Saving…" : "Record Payment"}
+                    </button>
+                  </div>
+                </form>
+              )}
+
               {ledger && (
                 <>
                   <div className="text-[10px] font-bold uppercase tracking-widest text-slate-700 mt-4 mb-2">
                     Invoices
                   </div>
                   <div className="space-y-1 max-h-56 overflow-auto">
-                    {ledger.invoices.map((inv) => (
-                      <div key={inv.id} className="border border-slate-200 rounded-sm p-2 text-xs">
+                    {(ledger.invoices || []).map((inv) => (
+                      <div
+                        key={inv.id}
+                        className="border border-slate-200 rounded-sm p-2 text-xs"
+                      >
                         <div className="flex justify-between">
                           <span className="font-mono-tab">{inv.invoice_no}</span>
                           <span className="font-mono-tab font-bold">
@@ -202,7 +331,7 @@ export default function Customers() {
                           </span>
                         </div>
                         <div className="text-[10px] text-slate-500 font-mono-tab">
-                          {inv.created_at.slice(0, 10)} · {inv.vehicle_number || "—"}
+                          {(inv.created_at || "").slice(0, 10)} · {inv.vehicle_number || "—"}
                           {inv.udhaar_amount > 0 && (
                             <span className="text-red-700 ml-2">
                               Udhaar {formatINR(inv.udhaar_amount)}
@@ -211,7 +340,7 @@ export default function Customers() {
                         </div>
                       </div>
                     ))}
-                    {ledger.invoices.length === 0 && (
+                    {(ledger.invoices || []).length === 0 && (
                       <div className="text-xs text-slate-500">No invoices yet.</div>
                     )}
                   </div>
@@ -220,18 +349,21 @@ export default function Customers() {
                     Job Cards
                   </div>
                   <div className="space-y-1 max-h-40 overflow-auto">
-                    {ledger.job_cards.map((jc) => (
-                      <div key={jc.id} className="border border-slate-200 rounded-sm p-2 text-xs">
+                    {(ledger.job_cards || []).map((jc) => (
+                      <div
+                        key={jc.id}
+                        className="border border-slate-200 rounded-sm p-2 text-xs"
+                      >
                         <div className="flex justify-between items-center">
                           <Plate>{jc.vehicle_number}</Plate>
                           <span className="text-[10px] uppercase tracking-widest text-slate-500">
-                            {jc.status.replace("_", " ")}
+                            {(jc.status || "").replace("_", " ")}
                           </span>
                         </div>
                         <div className="text-[10px] text-slate-500 mt-1">{jc.model_name}</div>
                       </div>
                     ))}
-                    {ledger.job_cards.length === 0 && (
+                    {(ledger.job_cards || []).length === 0 && (
                       <div className="text-xs text-slate-500">No job cards.</div>
                     )}
                   </div>

@@ -16,17 +16,46 @@ import {
   Barcode,
 } from "lucide-react";
 import { toast } from "sonner";
+import { useShop } from "@/context/ShopContext";
+import BarcodeLabelSheet from "@/components/app/BarcodeLabelSheet";
 
 const empty = {
   name: "",
   item_type: "part",
   hsn_sac: "",
+  compatible_models_text: "",
   stock: 0,
   unit_price: 0,
   low_stock_threshold: 5,
   rack_location: "",
   gst_rate: 18,
   barcode: "",
+};
+
+const { shop } = useShop();
+const [labelIsNew, setLabelIsNew] = useState(false);
+
+const openLabelModal = (item) => {
+  const existing = item.barcode?.trim();
+  const code = existing || generateInternalBarcode();
+  setLabelIsNew(!existing);
+  setLabelItem({ ...item, barcode: code });
+};
+
+const persistGeneratedBarcode = async (newBarcode) => {
+  if (!labelItem) return;
+  try {
+    const { id, created_at, compatible_models_text, ...rest } = labelItem;
+    await api.put(`/inventory/${id}`, {
+      ...rest,
+      barcode: newBarcode,
+    });
+    setLabelIsNew(false);
+    toast.success(`Saved barcode ${newBarcode} to ${labelItem.name}`);
+    load();
+  } catch {
+    toast.error("Failed to save barcode to item");
+  }
 };
 
 function generateInternalBarcode() {
@@ -70,6 +99,16 @@ function escapeCSVCell(val) {
   return str;
 }
 
+function parseModelsInput(raw) {
+  if (Array.isArray(raw)) {
+    return raw.map((x) => String(x).trim()).filter(Boolean);
+  }
+  return String(raw || "")
+    .split(/[,;|]/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+
 export default function Inventory() {
   const [items, setItems] = useState([]);
   const [q, setQ] = useState("");
@@ -105,7 +144,13 @@ export default function Inventory() {
 
   const startEdit = (item) => {
     setEditId(item.id);
-    setForm({ ...empty, ...item });
+    setForm({
+      ...empty,
+      ...item,
+      compatible_models_text: Array.isArray(item.compatible_models)
+        ? item.compatible_models.join(", ")
+        : "",
+    });
     setShowForm(true);
   };
 
@@ -113,11 +158,14 @@ export default function Inventory() {
     e.preventDefault();
     try {
       const payload = {
-        ...form,
         name: form.name.trim(),
+        item_type: form.item_type,
+        hsn_sac: (form.hsn_sac || "").trim(),
+        compatible_models: parseModelsInput(form.compatible_models_text),
         stock: Math.max(0, Number(form.stock) || 0),
         unit_price: Math.max(0, Number(form.unit_price) || 0),
         low_stock_threshold: Math.max(0, Number(form.low_stock_threshold) || 0),
+        rack_location: (form.rack_location || "").trim(),
         gst_rate: Number(form.gst_rate) || 0,
         barcode: form.barcode?.trim() ? form.barcode.trim() : null,
       };
@@ -162,6 +210,7 @@ export default function Inventory() {
       "name",
       "item_type",
       "hsn_sac",
+      "compatible_models",
       "stock",
       "unit_price",
       "low_stock_threshold",
@@ -175,6 +224,7 @@ export default function Inventory() {
         "Engine Oil 10W-30 (1L)",
         "part",
         "27101980",
+        "Splendor Plus | HF Deluxe | Shine",
         "20",
         "420",
         "5",
@@ -182,7 +232,18 @@ export default function Inventory() {
         "18",
         "8901030100011",
       ],
-      ["General Service", "labor", "998714", "0", "450", "0", "-", "18", ""],
+      [
+        "General Service",
+        "labor",
+        "998714",
+        "",
+        "0",
+        "450",
+        "0",
+        "-",
+        "18",
+        "",
+      ],
     ];
 
     const csvString = [
@@ -225,6 +286,9 @@ export default function Inventory() {
             name: obj.name || obj["part name"] || "",
             item_type: rawType === "labor" ? "labor" : "part",
             hsn_sac: obj.hsn_sac || obj.hsn || "",
+            compatible_models: parseModelsInput(
+              obj.compatible_models || obj.models || obj.model || "",
+            ),
             stock: Math.max(0, Number(obj.stock || 0)),
             unit_price: Math.max(0, Number(obj.unit_price || obj.price || 0)),
             low_stock_threshold: Math.max(
@@ -329,7 +393,7 @@ export default function Inventory() {
           data-testid="inv-search"
           value={q}
           onChange={(e) => setQ(e.target.value)}
-          placeholder="Scan barcode or search part name / HSN…"
+          placeholder="Scan barcode or search part name / bike model / HSN…"
           className="flex-1 bg-transparent focus:outline-none font-mono-tab tracking-wide text-slate-900 min-w-0"
         />
         {q && (
@@ -344,70 +408,14 @@ export default function Inventory() {
       </div>
 
       {labelItem && (
-        <div className="bg-white border border-slate-900 rounded-sm p-4 mb-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <div>
-              <div className="text-[10px] font-mono-tab uppercase tracking-widest text-slate-500">
-                Barcode Sticker Sheet
-              </div>
-              <h2 className="font-display font-bold text-base uppercase text-slate-900">
-                {labelItem.name} · {labelItem.barcode}
-              </h2>
-            </div>
-            <div className="flex items-center gap-2">
-              <label className="text-xs font-mono-tab uppercase text-slate-700">
-                Copies:
-                <input
-                  type="number"
-                  min="1"
-                  max="40"
-                  value={labelCount}
-                  onChange={(e) =>
-                    setLabelCount(
-                      Math.min(40, Math.max(1, Number(e.target.value) || 1)),
-                    )
-                  }
-                  className="ml-2 w-16 border border-slate-300 rounded-sm px-2 py-1 text-right"
-                />
-              </label>
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="inline-flex items-center gap-1 bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 text-xs font-bold uppercase tracking-wider rounded-sm"
-              >
-                <Printer className="w-3.5 h-3.5" /> Print Labels
-              </button>
-              <button
-                type="button"
-                onClick={() => setLabelItem(null)}
-                className="border border-slate-300 text-slate-700 px-2.5 py-1.5 text-xs font-bold uppercase rounded-sm hover:bg-slate-50"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            {Array.from({ length: labelCount }).map((_, idx) => (
-              <div
-                key={idx}
-                className="border border-slate-400 rounded-sm p-2 text-center bg-slate-50"
-              >
-                <div className="text-[10px] font-bold text-slate-900 truncate">
-                  {labelItem.name}
-                </div>
-                <div className="font-mono-tab text-xs font-black tracking-widest my-1">
-                  *{labelItem.barcode}*
-                </div>
-                <div className="text-[10px] font-mono-tab text-slate-600">
-                  {formatINR(labelItem.unit_price)} ·{" "}
-                  {labelItem.rack_location || "—"}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
+        <BarcodeLabelSheet
+          item={labelItem}
+          shopName={shop?.name}
+          isNewBarcode={labelIsNew}
+          onSaveBarcode={persistGeneratedBarcode}
+          onClose={() => setLabelItem(null)}
+        />
       )}
-
       {showForm && (
         <form
           onSubmit={submit}
@@ -446,6 +454,17 @@ export default function Inventory() {
               className="input font-mono-tab"
               value={form.hsn_sac}
               onChange={(e) => setF("hsn_sac", e.target.value)}
+            />
+          </F>
+          <F
+            label="Compatible Models (comma-separated)"
+            span="sm:col-span-2 lg:col-span-4"
+          >
+            <input
+              className="input"
+              placeholder="e.g. Splendor Plus, HF Deluxe, Passion Pro"
+              value={form.compatible_models_text}
+              onChange={(e) => setF("compatible_models_text", e.target.value)}
             />
           </F>
           {form.item_type === "part" && (
@@ -560,6 +579,9 @@ export default function Inventory() {
               {items.map((i) => {
                 const low =
                   i.item_type === "part" && i.stock <= i.low_stock_threshold;
+                const models = Array.isArray(i.compatible_models)
+                  ? i.compatible_models
+                  : [];
                 return (
                   <tr
                     key={i.id}
@@ -571,6 +593,11 @@ export default function Inventory() {
                       onClick={() => startEdit(i)}
                     >
                       {i.name}
+                      {models.length > 0 && (
+                        <span className="block text-[10px] font-mono-tab text-blue-700 mt-0.5">
+                          Fits: {models.join(", ")}
+                        </span>
+                      )}
                       <span className="block text-[10px] text-slate-500 sm:hidden">
                         {i.rack_location || "—"} · {i.gst_rate}% GST
                       </span>
