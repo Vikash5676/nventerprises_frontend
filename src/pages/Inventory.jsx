@@ -32,16 +32,6 @@ const empty = {
   barcode: "",
 };
 
-const { shop } = useShop();
-const [labelIsNew, setLabelIsNew] = useState(false);
-
-const openLabelModal = (item) => {
-  const existing = item.barcode?.trim();
-  const code = existing || generateInternalBarcode();
-  setLabelIsNew(!existing);
-  setLabelItem({ ...item, barcode: code });
-};
-
 const persistGeneratedBarcode = async (newBarcode) => {
   if (!labelItem) return;
   try {
@@ -118,6 +108,15 @@ export default function Inventory() {
   const [labelItem, setLabelItem] = useState(null);
   const [labelCount, setLabelCount] = useState(4);
   const searchRef = useRef(null);
+  const { shop } = useShop();
+  const [labelIsNew, setLabelIsNew] = useState(false);
+
+  const openLabelModal = (item) => {
+    const existing = item.barcode?.trim();
+    const code = existing || generateInternalBarcode();
+    setLabelIsNew(!existing);
+    setLabelItem({ ...item, barcode: code });
+  };
 
   const load = async () => {
     try {
@@ -323,13 +322,13 @@ export default function Inventory() {
     }
   };
 
-  const openLabelModal = (item) => {
-    const code = item.barcode?.trim()
-      ? item.barcode.trim()
-      : generateInternalBarcode();
-    setLabelItem({ ...item, barcode: code });
-    setLabelCount(4);
-  };
+  // const openLabelModal = (item) => {
+  //   const code = item.barcode?.trim()
+  //     ? item.barcode.trim()
+  //     : generateInternalBarcode();
+  //   setLabelItem({ ...item, barcode: code });
+  //   setLabelCount(4);
+  // };
 
   const lowCount = items.filter(
     (i) => i.item_type === "part" && i.stock <= i.low_stock_threshold,
