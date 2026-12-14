@@ -32,22 +32,6 @@ const empty = {
   barcode: "",
 };
 
-const persistGeneratedBarcode = async (newBarcode) => {
-  if (!labelItem) return;
-  try {
-    const { id, created_at, compatible_models_text, ...rest } = labelItem;
-    await api.put(`/inventory/${id}`, {
-      ...rest,
-      barcode: newBarcode,
-    });
-    setLabelIsNew(false);
-    toast.success(`Saved barcode ${newBarcode} to ${labelItem.name}`);
-    load();
-  } catch {
-    toast.error("Failed to save barcode to item");
-  }
-};
-
 function generateInternalBarcode() {
   const num = Math.floor(100000000000 + Math.random() * 900000000000);
   return `29${String(num).slice(0, 11)}`;
@@ -116,6 +100,22 @@ export default function Inventory() {
     const code = existing || generateInternalBarcode();
     setLabelIsNew(!existing);
     setLabelItem({ ...item, barcode: code });
+  };
+
+  const persistGeneratedBarcode = async (newBarcode) => {
+    if (!labelItem) return;
+    try {
+      const { id, created_at, compatible_models_text, ...rest } = labelItem;
+      await api.put(`/inventory/${id}`, {
+        ...rest,
+        barcode: newBarcode,
+      });
+      setLabelIsNew(false);
+      toast.success(`Saved barcode ${newBarcode} to ${labelItem.name}`);
+      load();
+    } catch {
+      toast.error("Failed to save barcode to item");
+    }
   };
 
   const load = async () => {
