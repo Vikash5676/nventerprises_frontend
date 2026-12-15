@@ -216,7 +216,7 @@ export default function Billing() {
         qty,
         unit_price: price,
         gross,
-        lineDiscount,
+        lineDiscount: lineDisc,
         afterLine,
       };
     });
