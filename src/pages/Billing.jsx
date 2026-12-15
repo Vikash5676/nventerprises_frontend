@@ -17,6 +17,21 @@ const makeLineKey = () =>
     ? crypto.randomUUID()
     : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
+function getLineDiscountAmount(line) {
+  const qty = Math.max(0, Number(line.qty) || 0);
+  const price = Math.max(0, Number(line.unit_price) || 0);
+  const gross = qty * price;
+  const val = Math.max(0, Number(line.discount_value) || 0);
+
+  if (line.discount_type === "pct") {
+    return +((gross * Math.min(100, val)) / 100).toFixed(2);
+  }
+  if (line.discount_type === "flat") {
+    return +Math.min(gross, val).toFixed(2);
+  }
+  return 0;
+}
+
 export default function Billing() {
   const [items, setItems] = useState([]);
   const [q, setQ] = useState("");
@@ -42,10 +57,12 @@ export default function Billing() {
     setLines((prev) => [
       ...prev,
       {
+        _key: makeLineKey(),
         item_id: null,
         name: "",
         item_type: itemType,
         hsn_sac: itemType === "labor" ? "998714" : "",
+        max_stock: null,
         qty: 1,
         unit_price: 0,
         discount_type: "",
@@ -94,7 +111,7 @@ export default function Billing() {
     }
 
     setLines((prev) => {
-      const idx = prev.findIndex((l) => l.item_id === it.id);
+      const idx = prev.findIndex((l) => l.item_id && l.item_id === it.id);
       if (idx >= 0) {
         const nextQty = Number(prev[idx].qty) + 1;
         if (isPart && nextQty > availableStock) {
@@ -112,10 +129,12 @@ export default function Billing() {
           item_id: it.id,
           name: it.name,
           item_type: it.item_type,
-          hsn_sac: it.hsn_sac,
+          hsn_sac: it.hsn_sac || "",
           max_stock: isPart ? availableStock : null,
           qty: 1,
           unit_price: Number(it.unit_price) || 0,
+          discount_type: "",
+          discount_value: 0,
           gst_rate: Number(it.gst_rate) || 0,
         },
       ];
@@ -179,53 +198,77 @@ export default function Billing() {
   const totals = useMemo(() => {
     const same =
       (customer.customer_state || "").trim().toLowerCase() ===
-      (shop.state || "").trim().toLowerCase();
-    const grossSubtotal = lines.reduce(
-      (s, l) =>
-        s +
-        Math.max(0, Number(l.qty) || 0) *
-          Math.max(0, Number(l.unit_price) || 0),
-      0,
-    );
-    let discountTotal = 0;
-    if (discount.type === "percent") {
-      const pct = Math.min(Math.max(Number(discount.value) || 0, 0), 100);
-      discountTotal = +((grossSubtotal * pct) / 100).toFixed(2);
-    } else if (discount.type === "amount") {
-      discountTotal = Math.min(
-        Math.max(Number(discount.value) || 0, 0),
-        grossSubtotal,
-      );
-    }
-    const ratio = grossSubtotal === 0 ? 0 : discountTotal / grossSubtotal;
+      (shop?.state || "Jharkhand").trim().toLowerCase();
 
-    let subtotal = 0,
-      cgst = 0,
-      sgst = 0,
-      igst = 0;
-    const computed = lines.map((l) => {
+    let grossSubtotal = 0;
+    let lineDiscountTotal = 0;
+    const afterLineDiscList = lines.map((l) => {
       const qty = Math.max(0, Number(l.qty) || 0);
       const price = Math.max(0, Number(l.unit_price) || 0);
-      const effPrice = price * (1 - ratio);
-      const taxable = +(qty * effPrice).toFixed(2);
-      const gst = Number(l.gst_rate || 0);
-      let c = 0,
-        s = 0,
-        i = 0;
+      const gross = +(qty * price).toFixed(2);
+      const lineDisc = getLineDiscountAmount({ ...l, qty, unit_price: price });
+      const afterLine = +Math.max(0, gross - lineDisc).toFixed(2);
+
+      grossSubtotal = +(grossSubtotal + gross).toFixed(2);
+      lineDiscountTotal = +(lineDiscountTotal + lineDisc).toFixed(2);
+      return {
+        ...l,
+        qty,
+        unit_price: price,
+        gross,
+        lineDiscount,
+        afterLine,
+      };
+    });
+
+    const netAfterLines = +Math.max(
+      0,
+      grossSubtotal - lineDiscountTotal,
+    ).toFixed(2);
+
+    let billDiscountTotal = 0;
+    if (discount.type === "percent") {
+      const pct = Math.min(Math.max(Number(discount.value) || 0, 0), 100);
+      billDiscountTotal = +((netAfterLines * pct) / 100).toFixed(2);
+    } else if (discount.type === "amount") {
+      billDiscountTotal = +Math.min(
+        Math.max(Number(discount.value) || 0, 0),
+        netAfterLines,
+      ).toFixed(2);
+    }
+
+    const totalDiscount = +(lineDiscountTotal + billDiscountTotal).toFixed(2);
+
+    let subtotal = 0;
+    let cgst = 0;
+    let sgst = 0;
+    let igst = 0;
+
+    const computed = afterLineDiscList.map((l) => {
+      const share =
+        netAfterLines > 0 && billDiscountTotal > 0
+          ? +(billDiscountTotal * (l.afterLine / netAfterLines)).toFixed(2)
+          : 0;
+      const taxable = +Math.max(0, l.afterLine - share).toFixed(2);
+      const gst = Math.max(0, Number(l.gst_rate || 0));
+      let c = 0;
+      let s = 0;
+      let i = 0;
+
       if (same) {
         c = +((taxable * (gst / 2)) / 100).toFixed(2);
         s = +((taxable * (gst / 2)) / 100).toFixed(2);
       } else {
         i = +((taxable * gst) / 100).toFixed(2);
       }
-      subtotal += taxable;
-      cgst += c;
-      sgst += s;
-      igst += i;
+
+      subtotal = +(subtotal + taxable).toFixed(2);
+      cgst = +(cgst + c).toFixed(2);
+      sgst = +(sgst + s).toFixed(2);
+      igst = +(igst + i).toFixed(2);
+
       return {
         ...l,
-        qty,
-        unit_price: price,
         taxable,
         cgst: c,
         sgst: s,
@@ -233,22 +276,26 @@ export default function Billing() {
         total: +(taxable + c + s + i).toFixed(2),
       };
     });
+
     const grand = +(subtotal + cgst + sgst + igst).toFixed(2);
+
     return {
       lines: computed,
-      gross_subtotal: +grossSubtotal.toFixed(2),
-      discount_total: +discountTotal.toFixed(2),
-      subtotal: +subtotal.toFixed(2),
-      cgst: +cgst.toFixed(2),
-      sgst: +sgst.toFixed(2),
-      igst: +igst.toFixed(2),
+      gross_subtotal: grossSubtotal,
+      line_discount_total: lineDiscountTotal,
+      bill_discount_total: billDiscountTotal,
+      discount_total: totalDiscount,
+      subtotal,
+      cgst,
+      sgst,
+      igst,
       grand,
       same_state: same,
     };
   }, [
     lines,
     customer.customer_state,
-    shop.state,
+    shop?.state,
     discount.type,
     discount.value,
   ]);
@@ -279,6 +326,10 @@ export default function Billing() {
       toast.error("Customer name and at least one line required");
       return;
     }
+    if (lines.some((l) => !(l.name || "").trim())) {
+      toast.error("Every line item must have a name");
+      return;
+    }
     if (lines.some((l) => (Number(l.qty) || 0) <= 0)) {
       toast.error("Each line must have a quantity greater than 0");
       return;
@@ -287,8 +338,13 @@ export default function Billing() {
     try {
       const cleanLines = lines.map(({ _key, max_stock, ...rest }) => ({
         ...rest,
+        name: (rest.name || "").trim(),
         qty: Number(rest.qty),
         unit_price: Number(rest.unit_price),
+        discount_type: rest.discount_type || "",
+        discount_value: rest.discount_type
+          ? Number(rest.discount_value) || 0
+          : 0,
         gst_rate: Number(rest.gst_rate),
       }));
       const payload = {
@@ -323,26 +379,12 @@ export default function Billing() {
     setCustomer({
       customer_name: "",
       customer_phone: "",
-      customer_state: shop.state || "Jharkhand",
+      customer_state: shop?.state || "Jharkhand",
       customer_gstin: "",
       vehicle_number: "",
       job_card_id: "",
     });
     searchRef.current?.focus();
-  };
-
-  const calcLinePreview = (line) => {
-    const gross = (Number(line.qty) || 0) * (Number(line.unit_price) || 0);
-    const dVal = Number(line.discount_value) || 0;
-    let disc = 0;
-    if (line.discount_type === "pct") {
-      disc = gross * (Math.min(100, Math.max(0, dVal)) / 100);
-    } else if (line.discount_type === "flat") {
-      disc = Math.min(gross, Math.max(0, dVal));
-    }
-    const taxable = Math.max(0, gross - disc);
-    const gst = taxable * ((Number(line.gst_rate) || 0) / 100);
-    return { gross, disc, taxable, total: taxable + gst };
   };
 
   if (saved)
@@ -433,6 +475,7 @@ export default function Billing() {
               </div>
             )}
           </div>
+
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
@@ -459,13 +502,14 @@ export default function Billing() {
                 {totals.same_state ? "CGST + SGST" : "IGST"} applied
               </div>
             </div>
-            <div className="overflow-auto max-h-[440px]">
+            <div className="overflow-auto max-h-[460px]">
               <table className="sharp text-sm" data-testid="bill-lines">
                 <thead>
                   <tr>
                     <th>Item</th>
                     <th className="text-right">Qty</th>
                     <th className="text-right">Price</th>
+                    <th className="text-right">Disc.</th>
                     <th className="text-right hidden sm:table-cell">GST</th>
                     <th className="text-right hidden sm:table-cell">Tax</th>
                     <th className="text-right">Total</th>
@@ -473,11 +517,10 @@ export default function Billing() {
                   </tr>
                 </thead>
                 <tbody>
-                  {lines.map((l, idx) => {
-                    const prev = calcLinePreview(l);
+                  {totals.lines.map((l) => {
                     const isManual = !l.item_id;
                     return (
-                      <tr key={idx}>
+                      <tr key={l._key}>
                         <td>
                           {isManual ? (
                             <div className="space-y-1">
@@ -487,7 +530,7 @@ export default function Billing() {
                                 placeholder="Enter custom item / service name…"
                                 value={l.name}
                                 onChange={(e) =>
-                                  updateLine(idx, { name: e.target.value })
+                                  updateLine(l._key, { name: e.target.value })
                                 }
                                 className="w-full border border-slate-300 rounded-sm px-2 py-1 text-xs font-semibold"
                               />
@@ -495,7 +538,7 @@ export default function Billing() {
                                 <select
                                   value={l.item_type}
                                   onChange={(e) =>
-                                    updateLine(idx, {
+                                    updateLine(l._key, {
                                       item_type: e.target.value,
                                     })
                                   }
@@ -509,7 +552,9 @@ export default function Billing() {
                                   placeholder="HSN/SAC"
                                   value={l.hsn_sac}
                                   onChange={(e) =>
-                                    updateLine(idx, { hsn_sac: e.target.value })
+                                    updateLine(l._key, {
+                                      hsn_sac: e.target.value,
+                                    })
                                   }
                                   className="w-24 border border-slate-300 rounded-sm px-1.5 py-0.5 text-[10px] font-mono-tab"
                                 />
@@ -519,15 +564,18 @@ export default function Billing() {
                             <div>
                               <div className="font-semibold text-slate-900">
                                 {l.name}
+                                <span className="ml-2 text-[10px] uppercase text-slate-500">
+                                  {l.item_type}
+                                </span>
                               </div>
                               <div className="text-[10px] font-mono-tab text-slate-500 uppercase">
-                                {l.item_type} · {l.hsn_sac || "—"}
+                                HSN {l.hsn_sac || "—"} · GST {l.gst_rate}% · Tax{" "}
+                                {formatINR(l.cgst + l.sgst + l.igst)}
                               </div>
                             </div>
                           )}
                         </td>
 
-                        {/* Editable Qty */}
                         <td className="text-right">
                           <input
                             type="number"
@@ -535,13 +583,14 @@ export default function Billing() {
                             step="0.5"
                             value={l.qty}
                             onChange={(e) =>
-                              updateLine(idx, { qty: Number(e.target.value) })
+                              updateLine(l._key, {
+                                qty: Math.max(0, Number(e.target.value) || 0),
+                              })
                             }
-                            className="w-16 border border-slate-300 rounded-sm px-1.5 py-1 text-right font-mono-tab text-xs"
+                            className="w-16 text-right border border-slate-300 rounded-sm px-1.5 py-1 font-mono-tab text-xs"
                           />
                         </td>
 
-                        {/* Editable Custom Price (works for both Inventory & Manual items) */}
                         <td className="text-right">
                           <input
                             type="number"
@@ -549,21 +598,23 @@ export default function Billing() {
                             step="0.01"
                             value={l.unit_price}
                             onChange={(e) =>
-                              updateLine(idx, {
-                                unit_price: Number(e.target.value),
+                              updateLine(l._key, {
+                                unit_price: Math.max(
+                                  0,
+                                  Number(e.target.value) || 0,
+                                ),
                               })
                             }
-                            className="w-24 border border-slate-300 rounded-sm px-1.5 py-1 text-right font-mono-tab text-xs"
+                            className="w-24 text-right border border-slate-300 rounded-sm px-1.5 py-1 font-mono-tab text-xs"
                           />
                         </td>
 
-                        {/* Per-Line Discount (% or ₹) */}
                         <td className="text-right">
                           <div className="inline-flex items-center border border-slate-300 rounded-sm overflow-hidden">
                             <select
                               value={l.discount_type || ""}
                               onChange={(e) =>
-                                updateLine(idx, {
+                                updateLine(l._key, {
                                   discount_type: e.target.value,
                                   discount_value: e.target.value
                                     ? l.discount_value
@@ -583,22 +634,29 @@ export default function Billing() {
                                 step="0.01"
                                 value={l.discount_value}
                                 onChange={(e) =>
-                                  updateLine(idx, {
-                                    discount_value: Number(e.target.value),
+                                  updateLine(l._key, {
+                                    discount_value: Math.max(
+                                      0,
+                                      Number(e.target.value) || 0,
+                                    ),
                                   })
                                 }
                                 className="w-14 px-1.5 py-1 text-right font-mono-tab text-xs"
                               />
                             )}
                           </div>
+                          {l.lineDiscount > 0 && (
+                            <div className="text-[10px] font-mono-tab text-emerald-700 mt-0.5">
+                              −{formatINR(l.lineDiscount)}
+                            </div>
+                          )}
                         </td>
 
-                        {/* Editable GST % */}
-                        <td className="text-right">
+                        <td className="text-right font-mono-tab hidden sm:table-cell">
                           <select
                             value={l.gst_rate}
                             onChange={(e) =>
-                              updateLine(idx, {
+                              updateLine(l._key, {
                                 gst_rate: Number(e.target.value),
                               })
                             }
@@ -612,93 +670,33 @@ export default function Billing() {
                           </select>
                         </td>
 
-                        {/* Line Total */}
+                        <td className="text-right font-mono-tab text-slate-700 hidden sm:table-cell">
+                          {formatINR(l.cgst + l.sgst + l.igst)}
+                        </td>
+
                         <td className="text-right font-mono-tab font-bold text-slate-900">
-                          {formatINR(prev.total)}
+                          {formatINR(l.total)}
                         </td>
 
                         <td className="text-right">
                           <button
                             type="button"
-                            onClick={() => removeLine(idx)}
+                            onClick={() => removeLine(l._key)}
                             className="text-slate-400 hover:text-red-600"
                           >
-                            ×
+                            <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         </td>
                       </tr>
                     );
                   })}
-                  {totals.lines.map((l) => (
-                    <tr key={l._key}>
-                      <td className="font-semibold">
-                        {l.name}
-                        <span className="ml-2 text-[10px] uppercase text-slate-500">
-                          {l.item_type}
-                        </span>
-                        <span className="block text-[10px] text-slate-500 sm:hidden font-mono-tab">
-                          GST {l.gst_rate}% · Tax{" "}
-                          {formatINR(l.cgst + l.sgst + l.igst)}
-                        </span>
-                      </td>
-                      <td className="text-right">
-                        <input
-                          type="number"
-                          min="0.5"
-                          step="0.5"
-                          value={l.qty}
-                          onChange={(e) =>
-                            updateLine(l._key, {
-                              qty: Math.max(0, Number(e.target.value) || 0),
-                            })
-                          }
-                          className="w-14 text-right border border-slate-300 rounded-sm px-1.5 py-1 font-mono-tab"
-                        />
-                      </td>
-                      <td className="text-right">
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          value={l.unit_price}
-                          onChange={(e) =>
-                            updateLine(l._key, {
-                              unit_price: Math.max(
-                                0,
-                                Number(e.target.value) || 0,
-                              ),
-                            })
-                          }
-                          className="w-20 text-right border border-slate-300 rounded-sm px-1.5 py-1 font-mono-tab"
-                        />
-                      </td>
-                      <td className="text-right font-mono-tab hidden sm:table-cell">
-                        {l.gst_rate}%
-                      </td>
-                      <td className="text-right font-mono-tab text-slate-700 hidden sm:table-cell">
-                        {formatINR(l.cgst + l.sgst + l.igst)}
-                      </td>
-                      <td className="text-right font-mono-tab font-bold">
-                        {formatINR(l.total)}
-                      </td>
-                      <td>
-                        <button
-                          type="button"
-                          onClick={() => removeLine(l._key)}
-                          className="text-slate-400 hover:text-red-600"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
                   {lines.length === 0 && (
                     <tr>
                       <td
-                        colSpan="7"
+                        colSpan="8"
                         className="text-center py-10 text-slate-500 font-mono-tab uppercase text-xs"
                       >
-                        Scan or search a part to begin
+                        Scan, search, or add a custom item to begin
                       </td>
                     </tr>
                   )}
@@ -782,7 +780,7 @@ export default function Billing() {
 
           <div className="bg-white border border-slate-300 rounded-sm p-4">
             <div className="text-xs font-bold uppercase tracking-widest text-slate-900 mb-3 flex items-center gap-2">
-              <Percent className="w-3.5 h-3.5" /> Discount
+              <Percent className="w-3.5 h-3.5" /> Bill Discount
             </div>
             <div
               className="flex border border-slate-300 rounded-sm overflow-hidden mb-2"
@@ -845,9 +843,7 @@ export default function Billing() {
               <>
                 <Row label="Gross" value={formatINR(totals.gross_subtotal)} />
                 <Row
-                  label={`Discount ${
-                    discount.type === "percent" ? `(${discount.value}%)` : ""
-                  }`}
+                  label="Total Discount"
                   value={`− ${formatINR(totals.discount_total)}`}
                   tone="red"
                 />
@@ -1000,7 +996,7 @@ function PrintPreview({ invoice, shop, onNew }) {
       <div className="print-area flex justify-center">
         <div className="thermal-receipt">
           <div style={{ textAlign: "center" }}>
-            {shop.logo_base64 && (
+            {shop?.logo_base64 && (
               <img
                 src={shop.logo_base64}
                 alt=""
@@ -1019,12 +1015,14 @@ function PrintPreview({ invoice, shop, onNew }) {
                 textTransform: "uppercase",
               }}
             >
-              {shop.name}
+              {shop?.name}
             </div>
-            {shop.tagline && <div style={{ fontSize: 10 }}>{shop.tagline}</div>}
-            <div>{shop.address}</div>
-            <div>Ph: {shop.phone}</div>
-            <div>GSTIN: {shop.gstin}</div>
+            {shop?.tagline && (
+              <div style={{ fontSize: 10 }}>{shop.tagline}</div>
+            )}
+            <div>{shop?.address}</div>
+            <div>Ph: {shop?.phone}</div>
+            <div>GSTIN: {shop?.gstin}</div>
           </div>
           <hr />
           <div>
