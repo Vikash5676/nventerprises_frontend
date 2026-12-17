@@ -9,6 +9,7 @@ import {
   Save,
   Loader as Loader2,
   Percent,
+  BookmarkCheck,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -16,6 +17,13 @@ const makeLineKey = () =>
   typeof crypto !== "undefined" && crypto.randomUUID
     ? crypto.randomUUID()
     : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+function getAvailableStock(item) {
+  if (!item) return 0;
+  const physical = Number(item.stock ?? 0) || 0;
+  const reserved = Number(item.reserved_qty ?? 0) || 0;
+  return Math.max(0, +(physical - reserved).toFixed(3));
+}
 
 function getLineDiscountAmount(line) {
   const qty = Math.max(0, Number(line.qty) || 0);
@@ -33,6 +41,7 @@ function getLineDiscountAmount(line) {
 }
 
 export default function Billing() {
+  const { shop } = useShop();
   const [items, setItems] = useState([]);
   const [q, setQ] = useState("");
   const [highlight, setHighlight] = useState(0);
@@ -40,7 +49,7 @@ export default function Billing() {
   const [customer, setCustomer] = useState({
     customer_name: "",
     customer_phone: "",
-    customer_state: "Jharkhand",
+    customer_state: shop?.state || "Jharkhand",
     customer_gstin: "",
     vehicle_number: "",
     job_card_id: "",
@@ -48,10 +57,38 @@ export default function Billing() {
   const [split, setSplit] = useState({ cash: 0, upi: 0, udhaar: 0 });
   const [discount, setDiscount] = useState({ type: "", value: 0 });
   const [jobCards, setJobCards] = useState([]);
+  const [savingDraft, setSavingDraft] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(null);
-  const { shop } = useShop();
   const searchRef = useRef(null);
+
+  const fetchBillingData = async () => {
+    try {
+      const [inv, jc] = await Promise.all([
+        api.get("/inventory"),
+        api.get("/jobcards"),
+      ]);
+      setItems(inv.data || []);
+      setJobCards((jc.data || []).filter((c) => c.status !== "invoiced"));
+    } catch {
+      toast.error("Failed to load inventory or job cards");
+    }
+  };
+
+  useEffect(() => {
+    fetchBillingData();
+    searchRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    if (shop?.state) {
+      setCustomer((prev) =>
+        prev.customer_state === "Jharkhand"
+          ? { ...prev, customer_state: shop.state }
+          : prev,
+      );
+    }
+  }, [shop?.state]);
 
   const addCustomLine = (itemType = "part") => {
     setLines((prev) => [
@@ -72,22 +109,6 @@ export default function Billing() {
     ]);
   };
 
-  useEffect(() => {
-    (async () => {
-      try {
-        const [inv, jc] = await Promise.all([
-          api.get("/inventory"),
-          api.get("/jobcards"),
-        ]);
-        setItems(inv.data || []);
-        setJobCards((jc.data || []).filter((c) => c.status !== "invoiced"));
-      } catch {
-        toast.error("Failed to load inventory or job cards");
-      }
-    })();
-    searchRef.current?.focus();
-  }, []);
-
   const filtered = useMemo(() => {
     if (!q.trim()) return [];
     const s = q.trim().toLowerCase();
@@ -103,10 +124,10 @@ export default function Billing() {
 
   const addLine = (it) => {
     const isPart = it.item_type === "part";
-    const availableStock = Number(it.stock ?? 0);
+    const availableStock = getAvailableStock(it);
 
     if (isPart && availableStock <= 0) {
-      toast.error(`${it.name} is out of stock`);
+      toast.error(`${it.name} has no available stock`);
       return;
     }
 
@@ -115,11 +136,13 @@ export default function Billing() {
       if (idx >= 0) {
         const nextQty = Number(prev[idx].qty) + 1;
         if (isPart && nextQty > availableStock) {
-          toast.warning(`Only ${availableStock} in stock for ${it.name}`);
+          toast.warning(
+            `Only ${availableStock} available for ${it.name} (stock ${it.stock ?? 0}, reserved ${it.reserved_qty ?? 0})`,
+          );
           return prev;
         }
         const copy = [...prev];
-        copy[idx] = { ...copy[idx], qty: nextQty };
+        copy[idx] = { ...copy[idx], qty: nextQty, max_stock: availableStock };
         return copy;
       }
       return [
@@ -321,11 +344,24 @@ export default function Billing() {
     }));
     if (Array.isArray(jc.draft_lines) && jc.draft_lines.length > 0) {
       setLines(
-        jc.draft_lines.map((l) => ({
-          ...l,
-          _key: makeLineKey(),
-          max_stock: null,
-        })),
+        jc.draft_lines.map((l) => {
+          const matchedPart =
+            l.item_id && l.item_type === "part"
+              ? items.find((inv) => inv.id === l.item_id)
+              : null;
+          const freeStock = matchedPart ? getAvailableStock(matchedPart) : null;
+          const existingDraftQty =
+            l.item_id && l.item_type === "part" ? Number(l.qty) || 0 : 0;
+          const maxAllowed =
+            freeStock != null
+              ? +(freeStock + existingDraftQty).toFixed(3)
+              : null;
+          return {
+            ...l,
+            _key: makeLineKey(),
+            max_stock: maxAllowed,
+          };
+        }),
       );
       toast.info(`Loaded ${jc.draft_lines.length} saved items from Job Card`);
     }
@@ -336,6 +372,7 @@ export default function Billing() {
       toast.error("Select a job card first");
       return;
     }
+    setSavingDraft(true);
     try {
       const cleanLines = lines.map(({ _key, max_stock, ...rest }) => ({
         ...rest,
@@ -350,9 +387,17 @@ export default function Billing() {
       await api.put(`/jobcards/${customer.job_card_id}/draft-lines`, {
         lines: cleanLines,
       });
-      toast.success("Draft parts saved to Job Card");
-    } catch {
-      toast.error("Failed to save draft to Job Card");
+      toast.success("Draft parts saved and reserved on Job Card");
+      await fetchBillingData();
+    } catch (e) {
+      const detail = e?.response?.data?.detail;
+      toast.error(
+        typeof detail === "string"
+          ? detail
+          : "Failed to save draft to Job Card",
+      );
+    } finally {
+      setSavingDraft(false);
     }
   };
 
@@ -395,6 +440,7 @@ export default function Billing() {
       };
       const { data } = await api.post("/invoices", payload);
       toast.success(`Invoice ${data.invoice_no} saved`);
+      await fetchBillingData();
       setSaved(data);
     } catch (e) {
       const detail = e?.response?.data?.detail;
@@ -419,6 +465,7 @@ export default function Billing() {
       vehicle_number: "",
       job_card_id: "",
     });
+    fetchBillingData();
     searchRef.current?.focus();
   };
 
@@ -432,6 +479,17 @@ export default function Billing() {
         title="Billing Counter"
         actions={
           <div className="flex gap-2 flex-wrap">
+            {customer.job_card_id && (
+              <button
+                type="button"
+                onClick={saveDraftToJobCard}
+                disabled={savingDraft}
+                className="inline-flex items-center gap-1.5 border border-amber-700 text-amber-800 hover:bg-amber-50 px-3 py-2 text-xs font-bold uppercase tracking-wider rounded-sm disabled:opacity-60"
+              >
+                <BookmarkCheck className="w-3.5 h-3.5" />
+                {savingDraft ? "Saving Draft…" : "Save Draft to Job Card"}
+              </button>
+            )}
             <button
               type="button"
               onClick={newInvoice}
@@ -481,32 +539,36 @@ export default function Billing() {
             </div>
             {filtered.length > 0 && (
               <div className="mt-2 border-t border-slate-200 divide-y divide-slate-100">
-                {filtered.map((it, i) => (
-                  <button
-                    type="button"
-                    key={it.id}
-                    onClick={() => addLine(it)}
-                    className={`w-full text-left px-2 py-2 text-sm flex items-center justify-between gap-2 ${
-                      i === highlight ? "bg-slate-100" : "hover:bg-slate-50"
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="font-semibold text-slate-900 truncate">
-                        {it.name}
+                {filtered.map((it, i) => {
+                  const avail = getAvailableStock(it);
+                  const res = Number(it.reserved_qty ?? 0) || 0;
+                  return (
+                    <button
+                      type="button"
+                      key={it.id}
+                      onClick={() => addLine(it)}
+                      className={`w-full text-left px-2 py-2 text-sm flex items-center justify-between gap-2 ${
+                        i === highlight ? "bg-slate-100" : "hover:bg-slate-50"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-slate-900 truncate">
+                          {it.name}
+                        </div>
+                        <div className="text-[11px] text-slate-500 font-mono-tab">
+                          {it.item_type === "labor"
+                            ? "LABOR"
+                            : `AVAIL ${avail} (STOCK ${it.stock ?? 0}${res > 0 ? `, RES ${res}` : ""})`}
+                          {" · HSN "}
+                          {it.hsn_sac || "—"} · GST {it.gst_rate}%
+                        </div>
                       </div>
-                      <div className="text-[11px] text-slate-500 font-mono-tab">
-                        {it.item_type === "labor"
-                          ? "LABOR"
-                          : `PART · STOCK ${it.stock ?? 0}`}
-                        {" · HSN "}
-                        {it.hsn_sac || "—"} · GST {it.gst_rate}%
+                      <div className="font-mono-tab font-bold shrink-0">
+                        {formatINR(it.unit_price)}
                       </div>
-                    </div>
-                    <div className="font-mono-tab font-bold shrink-0">
-                      {formatINR(it.unit_price)}
-                    </div>
-                  </button>
-                ))}
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>
