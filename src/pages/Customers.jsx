@@ -3,6 +3,7 @@ import { api, formatINR } from "@/lib/api";
 import { useShop } from "@/context/ShopContext";
 import { PageHeader, Plate } from "@/components/app/ui";
 import { Users, MessageCircle, X, Search, Wallet } from "lucide-react";
+import ReturnItemsModal from "@/components/app/ReturnItemsModal";
 import { toast } from "sonner";
 
 export default function Customers() {
@@ -14,6 +15,8 @@ export default function Customers() {
   const [payAmount, setPayAmount] = useState("");
   const [payMode, setPayMode] = useState("cash");
   const [settling, setSettling] = useState(false);
+  const [viewInvoice, setViewInvoice] = useState(null);
+  const [returnInvoice, setReturnInvoice] = useState(null);
 
   const load = async () => {
     try {
@@ -34,7 +37,9 @@ export default function Customers() {
       return;
     }
     try {
-      const { data } = await api.get(`/customers/${encodeURIComponent(phone)}/ledger`);
+      const { data } = await api.get(
+        `/customers/${encodeURIComponent(phone)}/ledger`,
+      );
       setLedger(data);
     } catch {
       toast.error("Failed to load customer ledger");
@@ -64,24 +69,31 @@ export default function Customers() {
     }
     setSettling(true);
     try {
-      await api.post(`/customers/${encodeURIComponent(selected.phone)}/settle`, {
-        amount: amt,
-        mode: payMode,
-      });
+      await api.post(
+        `/customers/${encodeURIComponent(selected.phone)}/settle`,
+        {
+          amount: amt,
+          mode: payMode,
+        },
+      );
       toast.success(`Recorded ${formatINR(amt)} udhaar payment`);
       setPayAmount("");
       await load();
       const { data } = await api.get("/customers");
       const refreshedList = data || [];
       setCustomers(refreshedList);
-      const updatedCust = refreshedList.find((item) => item.phone === selected.phone);
+      const updatedCust = refreshedList.find(
+        (item) => item.phone === selected.phone,
+      );
       if (updatedCust) {
         setSelected(updatedCust);
       }
       await loadLedger(selected.phone);
     } catch (err) {
       const detail = err?.response?.data?.detail;
-      toast.error(typeof detail === "string" ? detail : "Failed to settle udhaar");
+      toast.error(
+        typeof detail === "string" ? detail : "Failed to settle udhaar",
+      );
     } finally {
       setSettling(false);
     }
@@ -107,7 +119,10 @@ export default function Customers() {
     );
   });
 
-  const totalUdhaar = customers.reduce((s, c) => s + Number(c.total_udhaar || 0), 0);
+  const totalUdhaar = customers.reduce(
+    (s, c) => s + Number(c.total_udhaar || 0),
+    0,
+  );
 
   return (
     <div className="p-4 sm:p-6 md:p-8">
@@ -168,7 +183,9 @@ export default function Customers() {
                         {c.phone || "—"}
                       </span>
                     </td>
-                    <td className="font-mono-tab hidden sm:table-cell">{c.phone || "—"}</td>
+                    <td className="font-mono-tab hidden sm:table-cell">
+                      {c.phone || "—"}
+                    </td>
                     <td>
                       <div className="flex flex-wrap gap-1">
                         {(c.vehicle_numbers || []).slice(0, 2).map((v) => (
@@ -184,7 +201,9 @@ export default function Customers() {
                         )}
                       </div>
                     </td>
-                    <td className="text-right font-mono-tab">{c.invoice_count}</td>
+                    <td className="text-right font-mono-tab">
+                      {c.invoice_count}
+                    </td>
                     <td className="text-right font-mono-tab font-bold">
                       {formatINR(c.total_billed)}
                     </td>
@@ -215,7 +234,10 @@ export default function Customers() {
                 ))}
                 {filtered.length === 0 && (
                   <tr>
-                    <td colSpan="7" className="text-center py-10 text-slate-500">
+                    <td
+                      colSpan="7"
+                      className="text-center py-10 text-slate-500"
+                    >
                       <Users className="w-6 h-6 mx-auto mb-2 text-slate-400" />
                       No customers found.
                     </td>
@@ -258,7 +280,10 @@ export default function Customers() {
                 {selected.name || "—"}
               </div>
               <div className="grid grid-cols-2 gap-2 mt-3 mb-3">
-                <StatBox label="Billed" value={formatINR(selected.total_billed)} />
+                <StatBox
+                  label="Billed"
+                  value={formatINR(selected.total_billed)}
+                />
                 <StatBox
                   label="Udhaar"
                   value={formatINR(selected.total_udhaar)}
@@ -297,7 +322,9 @@ export default function Customers() {
                   <div className="flex items-center justify-between gap-2">
                     <button
                       type="button"
-                      onClick={() => setPayAmount(String(selected.total_udhaar))}
+                      onClick={() =>
+                        setPayAmount(String(selected.total_udhaar))
+                      }
                       className="text-[10px] font-bold uppercase tracking-wider underline text-slate-600 hover:text-slate-900"
                     >
                       Fill Full ({formatINR(selected.total_udhaar)})
@@ -322,26 +349,58 @@ export default function Customers() {
                     {(ledger.invoices || []).map((inv) => (
                       <div
                         key={inv.id}
-                        className="border border-slate-200 rounded-sm p-2 text-xs"
+                        className="border border-slate-200 rounded-sm p-2 text-xs hover:bg-slate-50"
                       >
-                        <div className="flex justify-between">
-                          <span className="font-mono-tab">{inv.invoice_no}</span>
+                        <div className="flex justify-between items-center">
+                          <span className="font-mono-tab font-bold">
+                            {inv.invoice_no}
+                          </span>
                           <span className="font-mono-tab font-bold">
                             {formatINR(inv.grand_total)}
                           </span>
                         </div>
-                        <div className="text-[10px] text-slate-500 font-mono-tab">
-                          {(inv.created_at || "").slice(0, 10)} · {inv.vehicle_number || "—"}
-                          {inv.udhaar_amount > 0 && (
-                            <span className="text-red-700 ml-2">
-                              Udhaar {formatINR(inv.udhaar_amount)}
-                            </span>
-                          )}
+                        <div className="flex justify-between items-center mt-1">
+                          <div className="text-[10px] text-slate-500 font-mono-tab">
+                            {(inv.created_at || "").slice(0, 10)} ·{" "}
+                            {inv.vehicle_number || "—"}
+                            {inv.udhaar_amount > 0 && (
+                              <span className="text-red-700 ml-2">
+                                Udhaar {formatINR(inv.udhaar_amount)}
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setViewInvoice(inv)}
+                            className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-blue-700 hover:underline"
+                          >
+                            <Printer className="w-3 h-3" /> View / Reprint
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setReturnInvoice(inv)}
+                            className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-amber-800 hover:underline"
+                          >
+                            <RotateCcw className="w-3 h-3" /> Return
+                          </button>
                         </div>
+                        {returnInvoice && (
+                          <ReturnItemsModal
+                            invoice={returnInvoice}
+                            onClose={() => setReturnInvoice(null)}
+                            onReturned={() => {
+                              if (selected?.id) {
+                                openLedger(selected);
+                              }
+                            }}
+                          />
+                        )}
                       </div>
                     ))}
                     {(ledger.invoices || []).length === 0 && (
-                      <div className="text-xs text-slate-500">No invoices yet.</div>
+                      <div className="text-xs text-slate-500">
+                        No invoices yet.
+                      </div>
                     )}
                   </div>
 
@@ -360,11 +419,15 @@ export default function Customers() {
                             {(jc.status || "").replace("_", " ")}
                           </span>
                         </div>
-                        <div className="text-[10px] text-slate-500 mt-1">{jc.model_name}</div>
+                        <div className="text-[10px] text-slate-500 mt-1">
+                          {jc.model_name}
+                        </div>
                       </div>
                     ))}
                     {(ledger.job_cards || []).length === 0 && (
-                      <div className="text-xs text-slate-500">No job cards.</div>
+                      <div className="text-xs text-slate-500">
+                        No job cards.
+                      </div>
                     )}
                   </div>
                 </>
@@ -373,6 +436,163 @@ export default function Customers() {
           )}
         </div>
       </div>
+      {viewInvoice && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-900 rounded-sm max-w-md w-full max-h-[90vh] overflow-auto p-4">
+            <div className="no-print flex justify-between items-center mb-3 pb-2 border-b">
+              <span className="font-display font-bold uppercase text-sm">
+                Invoice {viewInvoice.invoice_no}
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="bg-blue-600 text-white px-3 py-1 text-xs font-bold uppercase rounded-sm"
+                >
+                  Print
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewInvoice(null)}
+                  className="border border-slate-300 px-2.5 py-1 text-xs font-bold uppercase rounded-sm"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+            <div className="print-area">
+              <div className="thermal-receipt">
+                <div style={{ textAlign: "center" }}>
+                  {shop?.logo_base64 && (
+                    <img
+                      src={shop.logo_base64}
+                      alt=""
+                      style={{
+                        maxHeight: 48,
+                        maxWidth: 120,
+                        display: "block",
+                        margin: "0 auto 4px",
+                      }}
+                    />
+                  )}
+                  <div
+                    style={{
+                      fontWeight: 800,
+                      fontSize: 13,
+                      textTransform: "uppercase",
+                    }}
+                  >
+                    {shop?.name}
+                  </div>
+                  {shop?.tagline && (
+                    <div style={{ fontSize: 10 }}>{shop.tagline}</div>
+                  )}
+                  <div>{shop?.address}</div>
+                  <div>Ph: {shop?.phone}</div>
+                  <div>GSTIN: {shop?.gstin}</div>
+                </div>
+                <hr />
+                <div>
+                  <div>Invoice: {invoice.invoice_no}</div>
+                  <div>
+                    Date: {new Date(invoice.created_at).toLocaleString("en-IN")}
+                  </div>
+                  {invoice.vehicle_number && (
+                    <div>Vehicle: {invoice.vehicle_number}</div>
+                  )}
+                  <div>Customer: {invoice.customer_name}</div>
+                  {invoice.customer_phone && (
+                    <div>Ph: {invoice.customer_phone}</div>
+                  )}
+                  {invoice.customer_gstin && (
+                    <div>GSTIN: {invoice.customer_gstin}</div>
+                  )}
+                </div>
+                <hr />
+                <div style={{ display: "flex", fontWeight: 700 }}>
+                  <div style={{ flex: 3 }}>ITEM</div>
+                  <div style={{ flex: 1, textAlign: "right" }}>QTY</div>
+                  <div style={{ flex: 1.2, textAlign: "right" }}>AMT</div>
+                </div>
+                <hr />
+                {invoice.lines.map((l, i) => (
+                  <div key={l.item_id ? `${l.item_id}-${i}` : i}>
+                    <div style={{ display: "flex" }}>
+                      <div style={{ flex: 3 }}>{l.name}</div>
+                      <div style={{ flex: 1, textAlign: "right" }}>{l.qty}</div>
+                      <div style={{ flex: 1.2, textAlign: "right" }}>
+                        {Number(l.taxable || 0).toFixed(2)}
+                      </div>
+                    </div>
+                    <div style={{ fontSize: 10, color: "#475569" }}>
+                      HSN {l.hsn_sac || "-"} · GST {l.gst_rate}% ·{" "}
+                      {l.igst > 0
+                        ? `IGST ${Number(l.igst || 0).toFixed(2)}`
+                        : `C/S ${Number(l.cgst || 0).toFixed(2)}/${Number(l.sgst || 0).toFixed(2)}`}
+                    </div>
+                  </div>
+                ))}
+                <hr />
+                {invoice.discount_total > 0 && (
+                  <>
+                    <Line
+                      l="Gross"
+                      v={
+                        invoice.gross_subtotal ||
+                        invoice.subtotal + invoice.discount_total
+                      }
+                    />
+                    <Line
+                      l={`Discount${
+                        invoice.discount_type === "percent"
+                          ? ` (${invoice.discount_value}%)`
+                          : ""
+                      }`}
+                      v={-invoice.discount_total}
+                    />
+                  </>
+                )}
+                <Line l="Subtotal" v={invoice.subtotal} />
+                {invoice.cgst_total > 0 && (
+                  <Line l="CGST" v={invoice.cgst_total} />
+                )}
+                {invoice.sgst_total > 0 && (
+                  <Line l="SGST" v={invoice.sgst_total} />
+                )}
+                {invoice.igst_total > 0 && (
+                  <Line l="IGST" v={invoice.igst_total} />
+                )}
+                <hr />
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    fontWeight: 800,
+                    fontSize: 13,
+                  }}
+                >
+                  <span>GRAND TOTAL</span>
+                  <span>₹ {Number(invoice.grand_total || 0).toFixed(2)}</span>
+                </div>
+                <hr />
+                {invoice.cash_amount > 0 && (
+                  <Line l="Cash" v={invoice.cash_amount} />
+                )}
+                {invoice.upi_amount > 0 && (
+                  <Line l="UPI" v={invoice.upi_amount} />
+                )}
+                {invoice.udhaar_amount > 0 && (
+                  <Line l="Udhaar" v={invoice.udhaar_amount} />
+                )}
+                <hr />
+                <div style={{ textAlign: "center", marginTop: 6 }}>
+                  Thank you! Ride Safe.
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

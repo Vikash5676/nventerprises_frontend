@@ -15,6 +15,7 @@ import Customers from "@/pages/Customers";
 import Settings from "@/pages/Settings";
 import MechanicApp from "@/pages/MechanicApp";
 import { Toaster } from "@/components/ui/sonner";
+import Reports from "@/pages/Reports";
 
 function Protected({ children }) {
   const { user } = useAuth();
@@ -50,6 +51,7 @@ function AppRoutes() {
         <Route path="staff" element={<Staff />} />
         <Route path="expenses" element={<Expenses />} />
         <Route path="settings" element={<Settings />} />
+        <Route path="reports" element={<Reports />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

@@ -319,6 +319,41 @@ export default function Billing() {
       customer_phone: jc.phone || c.customer_phone,
       vehicle_number: jc.vehicle_number || c.vehicle_number,
     }));
+    if (Array.isArray(jc.draft_lines) && jc.draft_lines.length > 0) {
+      setLines(
+        jc.draft_lines.map((l) => ({
+          ...l,
+          _key: makeLineKey(),
+          max_stock: null,
+        })),
+      );
+      toast.info(`Loaded ${jc.draft_lines.length} saved items from Job Card`);
+    }
+  };
+
+  const saveDraftToJobCard = async () => {
+    if (!customer.job_card_id) {
+      toast.error("Select a job card first");
+      return;
+    }
+    try {
+      const cleanLines = lines.map(({ _key, max_stock, ...rest }) => ({
+        ...rest,
+        qty: Number(rest.qty) || 1,
+        unit_price: Number(rest.unit_price) || 0,
+        discount_type: rest.discount_type || "",
+        discount_value: rest.discount_type
+          ? Number(rest.discount_value) || 0
+          : 0,
+        gst_rate: Number(rest.gst_rate) || 0,
+      }));
+      await api.put(`/jobcards/${customer.job_card_id}/draft-lines`, {
+        lines: cleanLines,
+      });
+      toast.success("Draft parts saved to Job Card");
+    } catch {
+      toast.error("Failed to save draft to Job Card");
+    }
   };
 
   const save = async () => {
