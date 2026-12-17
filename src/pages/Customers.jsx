@@ -2,7 +2,15 @@ import { useEffect, useState } from "react";
 import { api, formatINR } from "@/lib/api";
 import { useShop } from "@/context/ShopContext";
 import { PageHeader, Plate } from "@/components/app/ui";
-import { Users, MessageCircle, X, Search, Wallet } from "lucide-react";
+import {
+  Users,
+  MessageCircle,
+  X,
+  Search,
+  Wallet,
+  Printer,
+  RotateCcw,
+} from "lucide-react";
 import ReturnItemsModal from "@/components/app/ReturnItemsModal";
 import { toast } from "sonner";
 
@@ -21,14 +29,15 @@ export default function Customers() {
   const load = async () => {
     try {
       const { data } = await api.get("/customers");
-      setCustomers(data || []);
+      return data || [];
     } catch {
       toast.error("Failed to load customers");
+      return [];
     }
   };
 
   useEffect(() => {
-    load();
+    load().then(setCustomers);
   }, []);
 
   const loadLedger = async (phone) => {
@@ -78,9 +87,7 @@ export default function Customers() {
       );
       toast.success(`Recorded ${formatINR(amt)} udhaar payment`);
       setPayAmount("");
-      await load();
-      const { data } = await api.get("/customers");
-      const refreshedList = data || [];
+      const refreshedList = await load();
       setCustomers(refreshedList);
       const updatedCust = refreshedList.find(
         (item) => item.phone === selected.phone,
@@ -359,7 +366,7 @@ export default function Customers() {
                             {formatINR(inv.grand_total)}
                           </span>
                         </div>
-                        <div className="flex justify-between items-center mt-1">
+                        <div className="flex justify-between items-center gap-2 mt-1">
                           <div className="text-[10px] text-slate-500 font-mono-tab">
                             {(inv.created_at || "").slice(0, 10)} ·{" "}
                             {inv.vehicle_number || "—"}
@@ -369,32 +376,23 @@ export default function Customers() {
                               </span>
                             )}
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => setViewInvoice(inv)}
-                            className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-blue-700 hover:underline"
-                          >
-                            <Printer className="w-3 h-3" /> View / Reprint
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setReturnInvoice(inv)}
-                            className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-amber-800 hover:underline"
-                          >
-                            <RotateCcw className="w-3 h-3" /> Return
-                          </button>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setViewInvoice(inv)}
+                              className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-blue-700 hover:underline"
+                            >
+                              <Printer className="w-3 h-3" /> View / Reprint
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setReturnInvoice(inv)}
+                              className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-amber-800 hover:underline"
+                            >
+                              <RotateCcw className="w-3 h-3" /> Return
+                            </button>
+                          </div>
                         </div>
-                        {returnInvoice && (
-                          <ReturnItemsModal
-                            invoice={returnInvoice}
-                            onClose={() => setReturnInvoice(null)}
-                            onReturned={() => {
-                              if (selected?.id) {
-                                openLedger(selected);
-                              }
-                            }}
-                          />
-                        )}
                       </div>
                     ))}
                     {(ledger.invoices || []).length === 0 && (
@@ -436,6 +434,28 @@ export default function Customers() {
           )}
         </div>
       </div>
+
+      {returnInvoice && (
+        <ReturnItemsModal
+          invoice={returnInvoice}
+          onClose={() => setReturnInvoice(null)}
+          onReturned={async () => {
+            const refreshedList = await load();
+            setCustomers(refreshedList);
+            const phone = selected?.phone || returnInvoice.customer_phone;
+            if (phone) {
+              const updatedCust = refreshedList.find(
+                (item) => item.phone === phone,
+              );
+              if (updatedCust) {
+                setSelected(updatedCust);
+              }
+              await loadLedger(phone);
+            }
+          }}
+        />
+      )}
+
       {viewInvoice && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <div className="bg-white border border-slate-900 rounded-sm max-w-md w-full max-h-[90vh] overflow-auto p-4">
@@ -493,19 +513,22 @@ export default function Customers() {
                 </div>
                 <hr />
                 <div>
-                  <div>Invoice: {invoice.invoice_no}</div>
+                  <div>Invoice: {viewInvoice.invoice_no}</div>
                   <div>
-                    Date: {new Date(invoice.created_at).toLocaleString("en-IN")}
+                    Date:{" "}
+                    {viewInvoice.created_at
+                      ? new Date(viewInvoice.created_at).toLocaleString("en-IN")
+                      : "—"}
                   </div>
-                  {invoice.vehicle_number && (
-                    <div>Vehicle: {invoice.vehicle_number}</div>
+                  {viewInvoice.vehicle_number && (
+                    <div>Vehicle: {viewInvoice.vehicle_number}</div>
                   )}
-                  <div>Customer: {invoice.customer_name}</div>
-                  {invoice.customer_phone && (
-                    <div>Ph: {invoice.customer_phone}</div>
+                  <div>Customer: {viewInvoice.customer_name}</div>
+                  {viewInvoice.customer_phone && (
+                    <div>Ph: {viewInvoice.customer_phone}</div>
                   )}
-                  {invoice.customer_gstin && (
-                    <div>GSTIN: {invoice.customer_gstin}</div>
+                  {viewInvoice.customer_gstin && (
+                    <div>GSTIN: {viewInvoice.customer_gstin}</div>
                   )}
                 </div>
                 <hr />
@@ -515,7 +538,7 @@ export default function Customers() {
                   <div style={{ flex: 1.2, textAlign: "right" }}>AMT</div>
                 </div>
                 <hr />
-                {invoice.lines.map((l, i) => (
+                {(viewInvoice.lines || []).map((l, i) => (
                   <div key={l.item_id ? `${l.item_id}-${i}` : i}>
                     <div style={{ display: "flex" }}>
                       <div style={{ flex: 3 }}>{l.name}</div>
@@ -526,41 +549,43 @@ export default function Customers() {
                     </div>
                     <div style={{ fontSize: 10, color: "#475569" }}>
                       HSN {l.hsn_sac || "-"} · GST {l.gst_rate}% ·{" "}
-                      {l.igst > 0
+                      {Number(l.igst || 0) > 0
                         ? `IGST ${Number(l.igst || 0).toFixed(2)}`
                         : `C/S ${Number(l.cgst || 0).toFixed(2)}/${Number(l.sgst || 0).toFixed(2)}`}
                     </div>
                   </div>
                 ))}
                 <hr />
-                {invoice.discount_total > 0 && (
+                {Number(viewInvoice.discount_total || 0) > 0 && (
                   <>
                     <Line
                       l="Gross"
                       v={
-                        invoice.gross_subtotal ||
-                        invoice.subtotal + invoice.discount_total
+                        Number(viewInvoice.gross_subtotal || 0) ||
+                        Number(viewInvoice.subtotal || 0) +
+                          Number(viewInvoice.discount_total || 0)
                       }
                     />
                     <Line
                       l={`Discount${
-                        invoice.discount_type === "percent"
-                          ? ` (${invoice.discount_value}%)`
+                        viewInvoice.discount_type === "percent" ||
+                        viewInvoice.discount_type === "pct"
+                          ? ` (${viewInvoice.discount_value}%)`
                           : ""
                       }`}
-                      v={-invoice.discount_total}
+                      v={-Number(viewInvoice.discount_total || 0)}
                     />
                   </>
                 )}
-                <Line l="Subtotal" v={invoice.subtotal} />
-                {invoice.cgst_total > 0 && (
-                  <Line l="CGST" v={invoice.cgst_total} />
+                <Line l="Subtotal" v={viewInvoice.subtotal} />
+                {Number(viewInvoice.cgst_total || 0) > 0 && (
+                  <Line l="CGST" v={viewInvoice.cgst_total} />
                 )}
-                {invoice.sgst_total > 0 && (
-                  <Line l="SGST" v={invoice.sgst_total} />
+                {Number(viewInvoice.sgst_total || 0) > 0 && (
+                  <Line l="SGST" v={viewInvoice.sgst_total} />
                 )}
-                {invoice.igst_total > 0 && (
-                  <Line l="IGST" v={invoice.igst_total} />
+                {Number(viewInvoice.igst_total || 0) > 0 && (
+                  <Line l="IGST" v={viewInvoice.igst_total} />
                 )}
                 <hr />
                 <div
@@ -572,17 +597,19 @@ export default function Customers() {
                   }}
                 >
                   <span>GRAND TOTAL</span>
-                  <span>₹ {Number(invoice.grand_total || 0).toFixed(2)}</span>
+                  <span>
+                    ₹ {Number(viewInvoice.grand_total || 0).toFixed(2)}
+                  </span>
                 </div>
                 <hr />
-                {invoice.cash_amount > 0 && (
-                  <Line l="Cash" v={invoice.cash_amount} />
+                {Number(viewInvoice.cash_amount || 0) > 0 && (
+                  <Line l="Cash" v={viewInvoice.cash_amount} />
                 )}
-                {invoice.upi_amount > 0 && (
-                  <Line l="UPI" v={invoice.upi_amount} />
+                {Number(viewInvoice.upi_amount || 0) > 0 && (
+                  <Line l="UPI" v={viewInvoice.upi_amount} />
                 )}
-                {invoice.udhaar_amount > 0 && (
-                  <Line l="Udhaar" v={invoice.udhaar_amount} />
+                {Number(viewInvoice.udhaar_amount || 0) > 0 && (
+                  <Line l="Udhaar" v={viewInvoice.udhaar_amount} />
                 )}
                 <hr />
                 <div style={{ textAlign: "center", marginTop: 6 }}>
@@ -596,6 +623,20 @@ export default function Customers() {
     </div>
   );
 }
+
+const Line = ({ l, v }) => (
+  <div
+    style={{
+      display: "flex",
+      justifyContent: "space-between",
+      fontSize: 12,
+      margin: "2px 0",
+    }}
+  >
+    <span>{l}</span>
+    <span>₹ {Number(v || 0).toFixed(2)}</span>
+  </div>
+);
 
 const StatBox = ({ label, value, tone = "slate" }) => (
   <div className="border border-slate-300 rounded-sm p-2">
