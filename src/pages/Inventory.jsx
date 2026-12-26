@@ -18,7 +18,7 @@ import {
 import { toast } from "sonner";
 import { useShop } from "@/context/ShopContext";
 import BarcodeLabelSheet from "@/components/app/BarcodeLabelSheet";
-import BatchBarcodeModal from "@/components/app/BatchBarcodeModal";
+import BatchBarcodeModal from "@/components/app/BatchBarcodeModal1";
 
 const empty = {
   name: "",
