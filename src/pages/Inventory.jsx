@@ -18,6 +18,7 @@ import {
 import { toast } from "sonner";
 import { useShop } from "@/context/ShopContext";
 import BarcodeLabelSheet from "@/components/app/BarcodeLabelSheet";
+import BatchBarcodeModal from "@/components/app/BatchBarcodeModal";
 
 const empty = {
   name: "",
@@ -25,6 +26,7 @@ const empty = {
   hsn_sac: "",
   compatible_models_text: "",
   stock: 0,
+  reserved_qty: 0,
   unit_price: 0,
   low_stock_threshold: 5,
   rack_location: "",
@@ -83,6 +85,47 @@ function parseModelsInput(raw) {
     .filter(Boolean);
 }
 
+function buildInventoryPayload(src, overrides = {}) {
+  const itemType = overrides.item_type ?? src.item_type ?? "part";
+  const rawModels =
+    overrides.compatible_models ??
+    src.compatible_models ??
+    parseModelsInput(src.compatible_models_text);
+  const rawBarcode =
+    overrides.barcode !== undefined ? overrides.barcode : src.barcode;
+
+  return {
+    name: String(overrides.name ?? src.name ?? "").trim(),
+    item_type: itemType,
+    hsn_sac: String(overrides.hsn_sac ?? src.hsn_sac ?? "").trim(),
+    compatible_models: parseModelsInput(rawModels),
+    stock:
+      itemType === "part"
+        ? Math.max(0, Number(overrides.stock ?? src.stock) || 0)
+        : 0,
+    reserved_qty:
+      itemType === "part"
+        ? Math.max(0, Number(overrides.reserved_qty ?? src.reserved_qty) || 0)
+        : 0,
+    unit_price: Math.max(
+      0,
+      Number(overrides.unit_price ?? src.unit_price) || 0,
+    ),
+    low_stock_threshold: Math.max(
+      0,
+      Number(overrides.low_stock_threshold ?? src.low_stock_threshold) || 0,
+    ),
+    rack_location: String(
+      overrides.rack_location ?? src.rack_location ?? "",
+    ).trim(),
+    gst_rate: Number(overrides.gst_rate ?? src.gst_rate) || 0,
+    barcode:
+      rawBarcode && String(rawBarcode).trim()
+        ? String(rawBarcode).trim()
+        : null,
+  };
+}
+
 export default function Inventory() {
   const [items, setItems] = useState([]);
   const [q, setQ] = useState("");
@@ -90,10 +133,22 @@ export default function Inventory() {
   const [editId, setEditId] = useState(null);
   const [form, setForm] = useState(empty);
   const [labelItem, setLabelItem] = useState(null);
-  const [labelCount, setLabelCount] = useState(4);
   const searchRef = useRef(null);
   const { shop } = useShop();
   const [labelIsNew, setLabelIsNew] = useState(false);
+  const [showBatchLabels, setShowBatchLabels] = useState(false);
+
+  const load = async (searchOverride) => {
+    const queryText = searchOverride !== undefined ? searchOverride : q;
+    try {
+      const { data } = await api.get("/inventory", {
+        params: queryText ? { q: queryText } : {},
+      });
+      setItems(data || []);
+    } catch {
+      toast.error("Failed to load inventory");
+    }
+  };
 
   const openLabelModal = (item) => {
     const existing = item.barcode?.trim();
@@ -105,25 +160,14 @@ export default function Inventory() {
   const persistGeneratedBarcode = async (newBarcode) => {
     if (!labelItem) return;
     try {
-      const { id, created_at, compatible_models_text, ...rest } = labelItem;
-      await api.put(`/inventory/${id}`, {
-        ...rest,
-        barcode: newBarcode,
-      });
+      const payload = buildInventoryPayload(labelItem, { barcode: newBarcode });
+      await api.put(`/inventory/${labelItem.id}`, payload);
       setLabelIsNew(false);
+      setLabelItem((prev) => (prev ? { ...prev, barcode: newBarcode } : null));
       toast.success(`Saved barcode ${newBarcode} to ${labelItem.name}`);
-      load();
+      await load();
     } catch {
       toast.error("Failed to save barcode to item");
-    }
-  };
-
-  const load = async () => {
-    try {
-      const { data } = await api.get("/inventory", { params: q ? { q } : {} });
-      setItems(data || []);
-    } catch {
-      toast.error("Failed to load inventory");
     }
   };
 
@@ -134,7 +178,7 @@ export default function Inventory() {
   }, []);
 
   useEffect(() => {
-    const t = setTimeout(load, 200);
+    const t = setTimeout(() => load(q), 200);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q]);
@@ -156,18 +200,7 @@ export default function Inventory() {
   const submit = async (e) => {
     e.preventDefault();
     try {
-      const payload = {
-        name: form.name.trim(),
-        item_type: form.item_type,
-        hsn_sac: (form.hsn_sac || "").trim(),
-        compatible_models: parseModelsInput(form.compatible_models_text),
-        stock: Math.max(0, Number(form.stock) || 0),
-        unit_price: Math.max(0, Number(form.unit_price) || 0),
-        low_stock_threshold: Math.max(0, Number(form.low_stock_threshold) || 0),
-        rack_location: (form.rack_location || "").trim(),
-        gst_rate: Number(form.gst_rate) || 0,
-        barcode: form.barcode?.trim() ? form.barcode.trim() : null,
-      };
+      const payload = buildInventoryPayload(form);
       if (!payload.name) {
         toast.error("Item name is required");
         return;
@@ -182,7 +215,23 @@ export default function Inventory() {
       setForm(empty);
       setEditId(null);
       setShowForm(false);
-      load();
+
+      const matchesFilter =
+        !q.trim() ||
+        payload.name.toLowerCase().includes(q.trim().toLowerCase()) ||
+        (payload.barcode &&
+          payload.barcode.toLowerCase().includes(q.trim().toLowerCase())) ||
+        payload.hsn_sac.toLowerCase().includes(q.trim().toLowerCase()) ||
+        payload.compatible_models.some((m) =>
+          m.toLowerCase().includes(q.trim().toLowerCase()),
+        );
+
+      if (!matchesFilter) {
+        setQ("");
+        await load("");
+      } else {
+        await load();
+      }
     } catch (err) {
       const detail = err?.response?.data?.detail;
       toast.error(typeof detail === "string" ? detail : "Save failed");
@@ -194,7 +243,7 @@ export default function Inventory() {
     try {
       await api.delete(`/inventory/${id}`);
       toast.success("Item deleted");
-      load();
+      await load();
     } catch {
       toast.error("Failed to delete item");
     }
@@ -313,7 +362,7 @@ export default function Inventory() {
       toast.success(
         `Imported: ${data.created} created, ${data.updated} updated`,
       );
-      load();
+      await load();
     } catch (err) {
       const detail = err?.response?.data?.detail;
       toast.error(typeof detail === "string" ? detail : "Import failed");
@@ -321,14 +370,6 @@ export default function Inventory() {
       e.target.value = "";
     }
   };
-
-  // const openLabelModal = (item) => {
-  //   const code = item.barcode?.trim()
-  //     ? item.barcode.trim()
-  //     : generateInternalBarcode();
-  //   setLabelItem({ ...item, barcode: code });
-  //   setLabelCount(4);
-  // };
 
   const lowCount = items.filter(
     (i) => i.item_type === "part" && i.stock <= i.low_stock_threshold,
@@ -375,6 +416,13 @@ export default function Inventory() {
             </button>
             <button
               type="button"
+              onClick={() => setShowBatchLabels(true)}
+              className="inline-flex items-center gap-2 border border-slate-900 text-slate-900 px-3 py-2 rounded-sm font-bold uppercase tracking-wider text-xs hover:bg-slate-100 transition-colors"
+            >
+              <Barcode className="w-3.5 h-3.5" /> Batch Barcodes
+            </button>
+            <button
+              type="button"
               onClick={handlePrint}
               className="inline-flex items-center gap-2 border border-slate-900 text-slate-900 px-3 py-2 rounded-sm font-bold uppercase tracking-wider text-xs hover:bg-slate-100 transition-colors print:hidden"
             >
@@ -415,6 +463,23 @@ export default function Inventory() {
           onClose={() => setLabelItem(null)}
         />
       )}
+
+      {showBatchLabels && (
+        <BatchBarcodeModal
+          items={items}
+          shopName={shop?.name}
+          onClose={() => setShowBatchLabels(false)}
+          onAssignBarcode={async (item, newBarcode) => {
+            const payload = buildInventoryPayload(item, {
+              barcode: newBarcode,
+            });
+            await api.put(`/inventory/${item.id}`, payload);
+            toast.success(`Saved barcode ${newBarcode} to ${item.name}`);
+            await load();
+          }}
+        />
+      )}
+
       {showForm && (
         <form
           onSubmit={submit}
@@ -567,6 +632,7 @@ export default function Inventory() {
                 <th>Name</th>
                 <th>Type</th>
                 <th className="text-right">Stock</th>
+                <th className="text-right hidden sm:table-cell">Reserved</th>
                 <th className="text-right hidden sm:table-cell">Threshold</th>
                 <th className="hidden md:table-cell">Rack</th>
                 <th className="text-right">Price</th>
@@ -576,8 +642,10 @@ export default function Inventory() {
             </thead>
             <tbody>
               {items.map((i) => {
+                const reserved = Number(i.reserved_qty || 0);
+                const avail = Math.max(0, Number(i.stock || 0) - reserved);
                 const low =
-                  i.item_type === "part" && i.stock <= i.low_stock_threshold;
+                  i.item_type === "part" && avail <= i.low_stock_threshold;
                 const models = Array.isArray(i.compatible_models)
                   ? i.compatible_models
                   : [];
@@ -614,6 +682,9 @@ export default function Inventory() {
                     </td>
                     <td className="text-right font-mono-tab font-bold text-slate-900">
                       {i.item_type === "labor" ? "—" : i.stock}
+                    </td>
+                    <td className="text-right font-mono-tab text-amber-700 hidden sm:table-cell">
+                      {i.item_type === "labor" ? "—" : reserved}
                     </td>
                     <td className="text-right font-mono-tab text-slate-600 hidden sm:table-cell">
                       {i.item_type === "labor" ? "—" : i.low_stock_threshold}
@@ -668,7 +739,7 @@ export default function Inventory() {
               })}
               {items.length === 0 && (
                 <tr>
-                  <td colSpan="8" className="text-center py-8 text-slate-500">
+                  <td colSpan="9" className="text-center py-8 text-slate-500">
                     <PackagePlus className="w-6 h-6 mx-auto mb-2 text-slate-400" />
                     No items found.
                   </td>
