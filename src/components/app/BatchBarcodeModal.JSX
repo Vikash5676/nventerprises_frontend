@@ -17,7 +17,12 @@ function BarcodeBars({ code, height = 34 }) {
       const w1 = (ch % 3) + 1;
       const g1 = ((ch >> 1) % 2) + 1;
       const w2 = ((ch >> 2) % 2) + 1;
-      segs.push({ w: w1, fill: true }, { w: g1, fill: false }, { w: w2, fill: true }, { w: 1, fill: false });
+      segs.push(
+        { w: w1, fill: true },
+        { w: g1, fill: false },
+        { w: w2, fill: true },
+        { w: 1, fill: false },
+      );
     }
     return segs;
   }, [code]);
@@ -31,18 +36,27 @@ function BarcodeBars({ code, height = 34 }) {
       preserveAspectRatio="none"
       aria-label={`Barcode ${code}`}
     >
-      {bars.reduce(
-        (acc, b, idx) => {
-          if (b.fill) {
-            acc.rects.push(
-              <rect key={idx} x={acc.x} y={0} width={b.w} height={height} fill="#0f172a" />
-            );
-          }
-          acc.x += b.w;
-          return acc;
-        },
-        { x: 0, rects: [] }
-      ).rects}
+      {
+        bars.reduce(
+          (acc, b, idx) => {
+            if (b.fill) {
+              acc.rects.push(
+                <rect
+                  key={idx}
+                  x={acc.x}
+                  y={0}
+                  width={b.w}
+                  height={height}
+                  fill="#0f172a"
+                />,
+              );
+            }
+            acc.x += b.w;
+            return acc;
+          },
+          { x: 0, rects: [] },
+        ).rects
+      }
     </svg>
   );
 }
@@ -55,7 +69,7 @@ export default function BatchBarcodeModal({
 }) {
   const partItems = useMemo(
     () => (items || []).filter((i) => i.item_type === "part"),
-    [items]
+    [items],
   );
 
   const [filter, setFilter] = useState("");
@@ -87,7 +101,7 @@ export default function BatchBarcodeModal({
       (i) =>
         (i.name || "").toLowerCase().includes(s) ||
         (codes[i.id] || i.barcode || "").toLowerCase().includes(s) ||
-        (i.rack_location || "").toLowerCase().includes(s)
+        (i.rack_location || "").toLowerCase().includes(s),
     );
   }, [partItems, filter, codes]);
 
@@ -144,7 +158,9 @@ export default function BatchBarcodeModal({
     for (const item of partItems) {
       const qty = selectedQty[item.id] || 0;
       if (qty <= 0) continue;
-      const code = (codes[item.id] || item.barcode || "").trim() || generateInternalBarcode();
+      const code =
+        (codes[item.id] || item.barcode || "").trim() ||
+        generateInternalBarcode();
       for (let i = 0; i < qty; i += 1) {
         out.push({ key: `${item.id}-${i}`, item, code });
       }
@@ -164,7 +180,8 @@ export default function BatchBarcodeModal({
               Multi-Item Sheet · Single Page Print
             </div>
             <h2 className="font-display font-bold text-base sm:text-lg uppercase text-slate-900">
-              Batch Barcode Labels ({selectedCount} items · {labelsToPrint.length} labels)
+              Batch Barcode Labels ({selectedCount} items ·{" "}
+              {labelsToPrint.length} labels)
             </h2>
           </div>
           <button
@@ -233,7 +250,8 @@ export default function BatchBarcodeModal({
             onClick={() => window.print()}
             className="inline-flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 text-xs font-bold uppercase tracking-wider rounded-sm disabled:opacity-50"
           >
-            <Printer className="w-3.5 h-3.5" /> Print Sheet ({labelsToPrint.length})
+            <Printer className="w-3.5 h-3.5" /> Print Sheet (
+            {labelsToPrint.length})
           </button>
         </div>
 
