@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import JsBarcode from "jsbarcode";
 import { X, Printer, CheckSquare, Square, Sparkles } from "lucide-react";
 import { formatINR } from "@/lib/api";
 
@@ -7,58 +8,25 @@ function generateInternalBarcode() {
   return `29${String(num).slice(0, 11)}`;
 }
 
-// Deterministic visual bars so barcodes scan/render consistently per code
-function BarcodeBars({ code, height = 34, className = "w-full h-9 block" }) {
-  const bars = useMemo(() => {
-    const s = String(code || "000000000000");
-    const segs = [];
-    for (let i = 0; i < s.length; i += 1) {
-      const ch = s.charCodeAt(i);
-      const w1 = (ch % 3) + 1;
-      const g1 = ((ch >> 1) % 2) + 1;
-      const w2 = ((ch >> 2) % 2) + 1;
-      segs.push(
-        { w: w1, fill: true },
-        { w: g1, fill: false },
-        { w: w2, fill: true },
-        { w: 1, fill: false },
-      );
+function Code128Bars({ code, height = 30 }) {
+  const svgRef = useRef(null);
+
+  useEffect(() => {
+    if (!svgRef.current || !code) return;
+    try {
+      JsBarcode(svgRef.current, String(code), {
+        format: "CODE128",
+        width: 1.3,
+        height,
+        displayValue: false,
+        margin: 0,
+      });
+    } catch {
+      // Handled by text fallback below
     }
-    return segs;
-  }, [code]);
+  }, [code, height]);
 
-  const totalUnits = bars.reduce((sum, b) => sum + b.w, 0) || 1;
-
-  return (
-    <svg
-      viewBox={`0 0 ${totalUnits} ${height}`}
-      className={className}
-      preserveAspectRatio="none"
-      aria-label={`Barcode ${code}`}
-    >
-      {
-        bars.reduce(
-          (acc, b, idx) => {
-            if (b.fill) {
-              acc.rects.push(
-                <rect
-                  key={idx}
-                  x={acc.x}
-                  y={0}
-                  width={b.w}
-                  height={height}
-                  fill="#000000"
-                />,
-              );
-            }
-            acc.x += b.w;
-            return acc;
-          },
-          { x: 0, rects: [] },
-        ).rects
-      }
-    </svg>
-  );
+  return <svg ref={svgRef} className="w-full max-h-9 block mx-auto" />;
 }
 
 const PAPER_MODES = [
@@ -81,27 +49,24 @@ export default function BatchBarcodeModal({
   );
 
   const [filter, setFilter] = useState("");
-  const [selectedQty, setSelectedQty] = useState(() => {
-    const initial = {};
-    partItems.forEach((it) => {
-      if (Number(it.stock) > 0 && Number(it.stock) <= 12) {
-        initial[it.id] = Math.max(1, Math.round(Number(it.stock)));
-      }
-    });
-    return initial;
-  });
-  const [codes, setCodes] = useState(() => {
-    const map = {};
-    partItems.forEach((it) => {
-      map[it.id] = (it.barcode || "").trim();
-    });
-    return map;
-  });
+  const [selectedQty, setSelectedQty] = useState({});
+  const [codes, setCodes] = useState({});
   const [paperMode, setPaperMode] = useState("a4");
   const [cols, setCols] = useState(4);
   const [showPrice, setShowPrice] = useState(true);
   const [showShop, setShowShop] = useState(true);
   const [savingId, setSavingId] = useState(null);
+
+  useEffect(() => {
+    setCodes((prev) => {
+      const next = { ...prev };
+      for (const it of partItems) {
+        const trimmed = (it.barcode || "").trim();
+        if (trimmed) next[it.id] = trimmed;
+      }
+      return next;
+    });
+  }, [partItems]);
 
   const isThermalRoll =
     paperMode === "thermal-58" || paperMode === "thermal-80";
@@ -130,27 +95,26 @@ export default function BatchBarcodeModal({
     });
   };
 
-  const toggleItem = (item) => {
+  const toggleItem = async (item) => {
     if (selectedQty[item.id]) {
       setQty(item.id, 0);
-    } else {
-      if (!codes[item.id]) {
-        setCodes((prev) => ({ ...prev, [item.id]: generateInternalBarcode() }));
-      }
-      setQty(item.id, Math.max(1, Math.round(Number(item.stock) || 1)));
+      return;
     }
+    const existing = (codes[item.id] || item.barcode || "").trim();
+    if (!existing) {
+      const generated = generateInternalBarcode();
+      setCodes((prev) => ({ ...prev, [item.id]: generated }));
+      if (onAssignBarcode) {
+        setSavingId(item.id);
+        try {
+          await onAssignBarcode(item, generated);
+        } finally {
+          setSavingId(null);
+        }
+      }
+    }
+    setQty(item.id, Math.max(1, Math.round(Number(item.stock) || 1)));
   };
-
-  const fillFromStock = () => {
-    const next = {};
-    visibleParts.forEach((it) => {
-      const q = Math.max(1, Math.min(50, Math.round(Number(it.stock) || 1)));
-      next[it.id] = q;
-    });
-    setSelectedQty((prev) => ({ ...prev, ...next }));
-  };
-
-  const clearSelection = () => setSelectedQty({});
 
   const ensureCode = async (item) => {
     const existing = (codes[item.id] || item.barcode || "").trim();
@@ -168,14 +132,26 @@ export default function BatchBarcodeModal({
     return generated;
   };
 
+  const fillFromStock = async () => {
+    const nextQty = {};
+    for (const it of visibleParts) {
+      if (!codes[it.id] && !(it.barcode || "").trim()) {
+        await ensureCode(it);
+      }
+      nextQty[it.id] = Math.max(1, Math.min(50, Math.round(Number(it.stock) || 1)));
+    }
+    setSelectedQty((prev) => ({ ...prev, ...nextQty }));
+  };
+
+  const clearSelection = () => setSelectedQty({});
+
   const labelsToPrint = useMemo(() => {
     const out = [];
     for (const item of partItems) {
       const qty = selectedQty[item.id] || 0;
       if (qty <= 0) continue;
-      const code =
-        (codes[item.id] || item.barcode || "").trim() ||
-        generateInternalBarcode();
+      const code = (codes[item.id] || item.barcode || "").trim();
+      if (!code) continue;
       for (let i = 0; i < qty; i += 1) {
         out.push({ key: `${item.id}-${i}`, item, code });
       }
@@ -185,158 +161,62 @@ export default function BatchBarcodeModal({
 
   const selectedCount = Object.keys(selectedQty).length;
 
-  // Dynamic CSS for @page and print layout based on selected printer mode
   const printCSS = useMemo(() => {
-    if (paperMode === "thermal-58") {
-      return `
-        @page { size: 58mm auto; margin: 2mm; }
-        @media print {
-          body * { visibility: hidden; }
-          .barcode-sheet, .barcode-sheet * { visibility: visible; }
-          .barcode-sheet {
-            position: absolute;
-            top: 0;
-            left: 0;
-            width: 54mm !important;
-            display: flex !important;
-            flex-direction: column !important;
-            gap: 3mm !important;
-            padding: 0 !important;
-            margin: 0 !important;
-            border: 0 !important;
-          }
-          .barcode-label {
-            width: 100% !important;
-            border: 1px dashed #64748b !important;
-            padding: 2mm !important;
-            page-break-inside: avoid;
-            break-inside: avoid;
-          }
-        }
-      `;
-    }
-    if (paperMode === "thermal-80") {
-      return `
-        @page { size: 80mm auto; margin: 2mm; }
-        @media print {
-          body * { visibility: hidden; }
-          .barcode-sheet, .barcode-sheet * { visibility: visible; }
-          .barcode-sheet {
-            position: absolute;
-            top: 0;
-            left: 0;
-            width: 76mm !important;
-            display: flex !important;
-            flex-direction: column !important;
-            gap: 3mm !important;
-            padding: 0 !important;
-            margin: 0 !important;
-            border: 0 !important;
-          }
-          .barcode-label {
-            width: 100% !important;
-            border: 1px dashed #64748b !important;
-            padding: 2.5mm !important;
-            page-break-inside: avoid;
-            break-inside: avoid;
-          }
-        }
-      `;
-    }
-    if (paperMode === "sticker-50x25") {
-      return `
-        @page { size: 50mm 25mm; margin: 0; }
-        @media print {
-          body * { visibility: hidden; }
-          .barcode-sheet, .barcode-sheet * { visibility: visible; }
-          .barcode-sheet {
-            position: absolute;
-            top: 0;
-            left: 0;
-            width: 50mm !important;
-            display: block !important;
-            padding: 0 !important;
-            margin: 0 !important;
-            border: 0 !important;
-          }
-          .barcode-label {
-            width: 50mm !important;
-            height: 25mm !important;
-            border: 0 !important;
-            padding: 1.5mm 2mm !important;
-            box-sizing: border-box;
-            page-break-after: always;
-            break-after: page;
-            page-break-inside: avoid;
-            break-inside: avoid;
-          }
-          .barcode-label:last-child {
-            page-break-after: auto;
-            break-after: auto;
-          }
-        }
-      `;
-    }
-    if (paperMode === "sticker-38x25") {
-      return `
-        @page { size: 38mm 25mm; margin: 0; }
-        @media print {
-          body * { visibility: hidden; }
-          .barcode-sheet, .barcode-sheet * { visibility: visible; }
-          .barcode-sheet {
-            position: absolute;
-            top: 0;
-            left: 0;
-            width: 38mm !important;
-            display: block !important;
-            padding: 0 !important;
-            margin: 0 !important;
-            border: 0 !important;
-          }
-          .barcode-label {
-            width: 38mm !important;
-            height: 25mm !important;
-            border: 0 !important;
-            padding: 1mm 1.5mm !important;
-            box-sizing: border-box;
-            page-break-after: always;
-            break-after: page;
-            page-break-inside: avoid;
-            break-inside: avoid;
-          }
-          .barcode-label:last-child {
-            page-break-after: auto;
-            break-after: auto;
-          }
-        }
-      `;
-    }
-    // Default: A4 Sheet
+    const pageRule =
+      paperMode === "thermal-58"
+        ? "@page { size: 58mm auto; margin: 2mm; }"
+        : paperMode === "thermal-80"
+          ? "@page { size: 80mm auto; margin: 2mm; }"
+          : paperMode === "sticker-50x25"
+            ? "@page { size: 50mm 25mm; margin: 0; }"
+            : paperMode === "sticker-38x25"
+              ? "@page { size: 38mm 25mm; margin: 0; }"
+              : "@page { size: A4 portrait; margin: 6mm; }";
+
+    const sheetRule =
+      paperMode === "thermal-58"
+        ? "width: 54mm !important; display: flex !important; flex-direction: column !important; gap: 3mm !important;"
+        : paperMode === "thermal-80"
+          ? "width: 76mm !important; display: flex !important; flex-direction: column !important; gap: 3mm !important;"
+          : isSticker
+            ? `width: ${paperMode === "sticker-50x25" ? "50mm" : "38mm"} !important; display: block !important;`
+            : `width: 100% !important; display: grid !important; grid-template-columns: repeat(${cols}, minmax(0, 1fr)) !important; gap: 4px !important;`;
+
+    const labelRule = isSticker
+      ? `width: ${paperMode === "sticker-50x25" ? "50mm" : "38mm"} !important; height: 25mm !important; padding: 1.5mm !important; border: 0 !important; page-break-after: always; break-after: page;`
+      : "border: 1px dashed #64748b !important; page-break-inside: avoid; break-inside: avoid;";
+
     return `
-      @page { size: A4 portrait; margin: 6mm; }
+      ${pageRule}
       @media print {
-        body * { visibility: hidden; }
-        .barcode-sheet, .barcode-sheet * { visibility: visible; }
+        html, body { height: auto !important; overflow: visible !important; }
+        body * { visibility: hidden !important; }
+        .batch-print-root, .batch-print-root * { visibility: visible !important; }
+        .batch-print-root {
+          position: static !important;
+          overflow: visible !important;
+          max-height: none !important;
+        }
         .barcode-sheet {
-          position: fixed;
-          inset: 0;
-          width: 100%;
-          gap: 4px !important;
+          ${sheetRule}
           border: 0 !important;
           padding: 0 !important;
+          margin: 0 !important;
         }
         .barcode-label {
-          border: 1px dashed #64748b !important;
-          page-break-inside: avoid;
-          break-inside: avoid;
+          ${labelRule}
+          box-sizing: border-box;
+        }
+        .barcode-label:last-child {
+          page-break-after: auto;
+          break-after: auto;
         }
       }
     `;
-  }, [paperMode]);
+  }, [paperMode, isSticker, cols]);
 
-  // Preview container styling matching selected paper mode
   const previewContainerClass = isThermalRoll
-    ? `mx-auto flex flex-col gap-2 bg-white p-2 border border-slate-300 shadow-sm ${
+    ? `mx-auto flex flex-col gap-2 bg-white p-2 border border-slate-300 ${
         paperMode === "thermal-58" ? "w-[220px]" : "w-[300px]"
       }`
     : isSticker
@@ -348,25 +228,21 @@ export default function BatchBarcodeModal({
     : undefined;
 
   const previewLabelClass = isSticker
-    ? `barcode-label border border-dashed border-slate-400 rounded-sm p-2 flex flex-col justify-between bg-white shadow-sm ${
-        paperMode === "sticker-50x25"
-          ? "w-[220px] h-[110px]"
-          : "w-[180px] h-[115px]"
+    ? `barcode-label border border-dashed border-slate-400 rounded-sm p-2 flex flex-col justify-between bg-white ${
+        paperMode === "sticker-50x25" ? "w-[220px] h-[110px]" : "w-[180px] h-[115px]"
       }`
     : "barcode-label border border-slate-300 rounded-sm p-2 flex flex-col justify-between bg-white break-inside-avoid";
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-3 sm:p-5 print:static print:bg-white print:p-0">
-      <div className="bg-white border border-slate-900 rounded-sm w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden print:max-h-none print:border-0 print:overflow-visible">
-        {/* Header */}
+    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-3 sm:p-5 print:static print:bg-white print:p-0 print:block">
+      <div className="batch-print-root bg-white border border-slate-900 rounded-sm w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden print:max-h-none print:border-0 print:overflow-visible">
         <div className="no-print px-4 py-3 border-b border-slate-300 flex items-center justify-between gap-3">
           <div>
             <div className="text-[10px] font-mono-tab uppercase tracking-widest text-slate-500">
-              Multi-Item Labels · A4 & Thermal Printers
+              Code-128 Batch Sheet · A4 & Thermal
             </div>
             <h2 className="font-display font-bold text-base sm:text-lg uppercase text-slate-900">
-              Batch Barcode Labels ({selectedCount} items ·{" "}
-              {labelsToPrint.length} labels)
+              Batch Barcode Labels ({selectedCount} items · {labelsToPrint.length} labels)
             </h2>
           </div>
           <button
@@ -378,7 +254,6 @@ export default function BatchBarcodeModal({
           </button>
         </div>
 
-        {/* Controls */}
         <div className="no-print p-3 sm:p-4 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center gap-2 sm:gap-3">
           <input
             type="text"
@@ -401,7 +276,6 @@ export default function BatchBarcodeModal({
           >
             Clear All
           </button>
-
           <label className="inline-flex items-center gap-1.5 text-xs font-mono-tab">
             <span>Paper:</span>
             <select
@@ -416,7 +290,6 @@ export default function BatchBarcodeModal({
               ))}
             </select>
           </label>
-
           {isA4 && (
             <label className="inline-flex items-center gap-1.5 text-xs font-mono-tab">
               <span>Cols:</span>
@@ -431,7 +304,6 @@ export default function BatchBarcodeModal({
               </select>
             </label>
           )}
-
           <label className="inline-flex items-center gap-1 text-xs font-mono-tab cursor-pointer">
             <input
               type="checkbox"
@@ -458,9 +330,7 @@ export default function BatchBarcodeModal({
           </button>
         </div>
 
-        {/* Item Picker + Live Sheet Preview */}
-        <div className="flex-1 overflow-auto grid grid-cols-1 lg:grid-cols-12 print:block">
-          {/* Picker */}
+        <div className="flex-1 overflow-auto grid grid-cols-1 lg:grid-cols-12 print:block print:overflow-visible">
           <div className="no-print lg:col-span-5 border-b lg:border-b-0 lg:border-r border-slate-200 overflow-auto max-h-[60vh] lg:max-h-none divide-y divide-slate-100">
             {visibleParts.map((item) => {
               const qty = selectedQty[item.id] || 0;
@@ -502,7 +372,6 @@ export default function BatchBarcodeModal({
                         disabled={savingId === item.id}
                         onClick={() => ensureCode(item)}
                         className="border border-slate-300 hover:border-slate-900 px-1.5 py-1 rounded-sm text-[10px] font-bold uppercase inline-flex items-center gap-0.5"
-                        title="Generate & save internal barcode"
                       >
                         <Sparkles className="w-3 h-3" /> Gen
                       </button>
@@ -514,24 +383,17 @@ export default function BatchBarcodeModal({
                       value={qty}
                       onChange={(e) => setQty(item.id, e.target.value)}
                       className="w-16 border border-slate-300 rounded-sm px-2 py-1 text-right font-mono-tab"
-                      aria-label={`Label quantity for ${item.name}`}
                     />
                   </div>
                 </div>
               );
             })}
-            {visibleParts.length === 0 && (
-              <div className="p-6 text-center text-xs text-slate-500">
-                No matching parts.
-              </div>
-            )}
           </div>
 
-          {/* Printable Sheet */}
           <div className="lg:col-span-7 p-4 bg-slate-100 overflow-auto print:bg-white print:p-0 print:overflow-visible">
             {labelsToPrint.length === 0 ? (
               <div className="no-print h-64 flex items-center justify-center text-xs font-mono-tab uppercase text-slate-500 border border-dashed border-slate-300 bg-white rounded-sm">
-                Select items and set quantities to preview the print sheet
+                Select items with a barcode and set quantities to preview
               </div>
             ) : (
               <div
@@ -545,23 +407,10 @@ export default function BatchBarcodeModal({
                         {shopName}
                       </div>
                     )}
-                    <div
-                      className={`font-bold text-slate-900 leading-tight line-clamp-2 text-center my-0.5 ${
-                        isThermalRoll ? "text-[11px]" : "text-[10px]"
-                      }`}
-                    >
+                    <div className="font-bold text-slate-900 leading-tight line-clamp-2 text-center text-[10px] my-0.5">
                       {item.name}
                     </div>
-                    <BarcodeBars
-                      code={code}
-                      className={
-                        isSticker
-                          ? "w-full h-8 block"
-                          : isThermalRoll
-                            ? "w-full h-11 block"
-                            : "w-full h-9 block"
-                      }
-                    />
+                    <Code128Bars code={code} height={isSticker ? 24 : 30} />
                     <div className="flex items-center justify-between gap-1 text-[9px] font-mono-tab mt-0.5">
                       <span className="truncate">{code}</span>
                       {showPrice && (
