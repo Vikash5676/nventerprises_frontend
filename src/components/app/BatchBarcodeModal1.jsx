@@ -8,7 +8,35 @@ function generateInternalBarcode() {
   return `29${String(num).slice(0, 11)}`;
 }
 
-function Code128Bars({ code, height = 30 }) {
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function buildBarcodeSvgMarkup(code, height = 28) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  try {
+    JsBarcode(svg, String(code), {
+      format: "CODE128",
+      width: 1.25,
+      height,
+      displayValue: false,
+      margin: 0,
+    });
+    svg.setAttribute(
+      "style",
+      "display:block;width:100%;max-width:44mm;height:auto;margin:0 auto;",
+    );
+    return svg.outerHTML;
+  } catch {
+    return "";
+  }
+}
+
+function Code128Bars({ code, height = 28 }) {
   const svgRef = useRef(null);
 
   useEffect(() => {
@@ -16,25 +44,25 @@ function Code128Bars({ code, height = 30 }) {
     try {
       JsBarcode(svgRef.current, String(code), {
         format: "CODE128",
-        width: 1.3,
+        width: 1.25,
         height,
         displayValue: false,
         margin: 0,
       });
     } catch {
-      // Handled by text fallback below
+      // Text fallback remains visible
     }
   }, [code, height]);
 
-  return <svg ref={svgRef} className="w-full max-h-9 block mx-auto" />;
+  return <svg ref={svgRef} className="w-full max-h-8 block mx-auto" />;
 }
 
 const PAPER_MODES = [
-  { id: "a4", label: "A4 Sheet (Grid)" },
-  { id: "thermal-58", label: "Thermal Roll 58mm" },
-  { id: "thermal-80", label: "Thermal Roll 80mm" },
   { id: "sticker-50x25", label: "Sticker 50×25mm" },
   { id: "sticker-38x25", label: "Sticker 38×25mm" },
+  { id: "thermal-58", label: "Thermal Roll 58mm" },
+  { id: "thermal-80", label: "Thermal Roll 80mm" },
+  { id: "a4", label: "A4 Sheet (Grid)" },
 ];
 
 export default function BatchBarcodeModal({
@@ -51,7 +79,7 @@ export default function BatchBarcodeModal({
   const [filter, setFilter] = useState("");
   const [selectedQty, setSelectedQty] = useState({});
   const [codes, setCodes] = useState({});
-  const [paperMode, setPaperMode] = useState("a4");
+  const [paperMode, setPaperMode] = useState("sticker-50x25");
   const [cols, setCols] = useState(4);
   const [showPrice, setShowPrice] = useState(true);
   const [showShop, setShowShop] = useState(true);
@@ -95,27 +123,6 @@ export default function BatchBarcodeModal({
     });
   };
 
-  const toggleItem = async (item) => {
-    if (selectedQty[item.id]) {
-      setQty(item.id, 0);
-      return;
-    }
-    const existing = (codes[item.id] || item.barcode || "").trim();
-    if (!existing) {
-      const generated = generateInternalBarcode();
-      setCodes((prev) => ({ ...prev, [item.id]: generated }));
-      if (onAssignBarcode) {
-        setSavingId(item.id);
-        try {
-          await onAssignBarcode(item, generated);
-        } finally {
-          setSavingId(null);
-        }
-      }
-    }
-    setQty(item.id, Math.max(1, Math.round(Number(item.stock) || 1)));
-  };
-
   const ensureCode = async (item) => {
     const existing = (codes[item.id] || item.barcode || "").trim();
     if (existing) return existing;
@@ -132,12 +139,19 @@ export default function BatchBarcodeModal({
     return generated;
   };
 
+  const toggleItem = async (item) => {
+    if (selectedQty[item.id]) {
+      setQty(item.id, 0);
+      return;
+    }
+    await ensureCode(item);
+    setQty(item.id, Math.max(1, Math.round(Number(item.stock) || 1)));
+  };
+
   const fillFromStock = async () => {
     const nextQty = {};
     for (const it of visibleParts) {
-      if (!codes[it.id] && !(it.barcode || "").trim()) {
-        await ensureCode(it);
-      }
+      await ensureCode(it);
       nextQty[it.id] = Math.max(
         1,
         Math.min(50, Math.round(Number(it.stock) || 1)),
@@ -162,124 +176,126 @@ export default function BatchBarcodeModal({
     return out;
   }, [partItems, selectedQty, codes]);
 
+  const handlePrint = () => {
+    if (labelsToPrint.length === 0) return;
+
+    const pageCss =
+      paperMode === "sticker-50x25"
+        ? `
+          @page { size: 50mm 25mm; margin: 0; }
+          body { margin: 0; padding: 0; width: 50mm; }
+          .label {
+            width: 50mm; height: 25mm; padding: 1.2mm 1.8mm;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            text-align: center; box-sizing: border-box; overflow: hidden;
+            page-break-after: always; break-after: page;
+          }
+          .label:last-child { page-break-after: auto; break-after: auto; }
+          .shop { font-size: 6.5pt; line-height: 1.1; }
+          .name { font-size: 7.5pt; font-weight: 700; line-height: 1.15; max-height: 2.3em; overflow: hidden; }
+          .meta { font-size: 6.5pt; line-height: 1.1; margin-top: 0.6mm; }
+        `
+        : paperMode === "sticker-38x25"
+          ? `
+            @page { size: 38mm 25mm; margin: 0; }
+            body { margin: 0; padding: 0; width: 38mm; }
+            .label {
+              width: 38mm; height: 25mm; padding: 1mm 1.5mm;
+              display: flex; flex-direction: column; align-items: center; justify-content: center;
+              text-align: center; box-sizing: border-box; overflow: hidden;
+              page-break-after: always; break-after: page;
+            }
+            .label:last-child { page-break-after: auto; break-after: auto; }
+            .shop { font-size: 6pt; line-height: 1.1; }
+            .name { font-size: 7pt; font-weight: 700; line-height: 1.15; max-height: 2.3em; overflow: hidden; }
+            .meta { font-size: 6pt; line-height: 1.1; margin-top: 0.6mm; }
+          `
+          : paperMode === "thermal-58" || paperMode === "thermal-80"
+            ? `
+              @page { size: ${paperMode === "thermal-58" ? "58mm" : "80mm"} auto; margin: 2mm; }
+              body { margin: 0; padding: 0; }
+              .sheet { display: flex; flex-direction: column; gap: 3mm; }
+              .label {
+                border: 1px dashed #64748b; padding: 2mm;
+                display: flex; flex-direction: column; align-items: center; justify-content: center;
+                text-align: center; break-inside: avoid; page-break-inside: avoid;
+              }
+              .shop { font-size: 7pt; }
+              .name { font-size: 9pt; font-weight: 700; }
+              .meta { font-size: 7.5pt; margin-top: 1mm; }
+            `
+            : `
+              @page { size: A4 portrait; margin: 6mm; }
+              body { margin: 0; padding: 0; }
+              .sheet { display: grid; grid-template-columns: repeat(${cols}, minmax(0, 1fr)); gap: 3mm; }
+              .label {
+                border: 1px dashed #64748b; padding: 2mm;
+                display: flex; flex-direction: column; align-items: center; justify-content: center;
+                text-align: center; break-inside: avoid; page-break-inside: avoid;
+              }
+              .shop { font-size: 7pt; }
+              .name { font-size: 8.5pt; font-weight: 700; }
+              .meta { font-size: 7pt; margin-top: 1mm; }
+            `;
+
+    const svgHeight = isSticker ? 22 : 30;
+    const cardsHtml = labelsToPrint
+      .map(({ item, code }) => {
+        const svgMarkup = buildBarcodeSvgMarkup(code, svgHeight);
+        return `
+          <div class="label">
+            ${showShop && shopName ? `<div class="shop">${escapeHtml(shopName)}</div>` : ""}
+            <div class="name">${escapeHtml(item.name)}</div>
+            ${svgMarkup}
+            <div class="meta">
+              <span>${escapeHtml(code)}</span>
+              ${showPrice ? ` <strong>${escapeHtml(formatINR(item.unit_price))}</strong>` : ""}
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    const printWin = window.open("", "_blank", "width=480,height=640");
+    if (!printWin) {
+      window.print();
+      return;
+    }
+
+    printWin.document.open();
+    printWin.document.write(`
+      <!doctype html>
+      <html>
+        <head>
+          <meta charset="utf-8" />
+          <title>Barcode Labels</title>
+          <style>
+            * { box-sizing: border-box; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; color: #000; }
+            ${pageCss}
+          </style>
+        </head>
+        <body>
+          <div class="sheet">${cardsHtml}</div>
+          <script>
+            window.onload = function () {
+              setTimeout(function () {
+                window.focus();
+                window.print();
+              }, 150);
+            };
+          </script>
+        </body>
+      </html>
+    `);
+    printWin.document.close();
+  };
+
   const selectedCount = Object.keys(selectedQty).length;
 
-  const printCSS = useMemo(() => {
-    const pageRule =
-      paperMode === "thermal-58"
-        ? "@page { size: 58mm auto; margin: 2mm; }"
-        : paperMode === "thermal-80"
-          ? "@page { size: 80mm auto; margin: 2mm; }"
-          : paperMode === "sticker-50x25"
-            ? "@page { size: 50mm 25mm; margin: 0; }"
-            : paperMode === "sticker-38x25"
-              ? "@page { size: 38mm 25mm; margin: 0; }"
-              : "@page { size: A4 portrait; margin: 6mm; }";
-
-    const sheetRule =
-      paperMode === "thermal-58"
-        ? "position: fixed !important; top: 0 !important; left: 0 !important; width: 54mm !important; display: flex !important; flex-direction: column !important; gap: 3mm !important;"
-        : paperMode === "thermal-80"
-          ? "position: fixed !important; top: 0 !important; left: 0 !important; width: 76mm !important; display: flex !important; flex-direction: column !important; gap: 3mm !important;"
-          : isSticker
-            ? `position: fixed !important; top: 0 !important; left: 0 !important; width: ${paperMode === "sticker-50x25" ? "50mm" : "38mm"} !important; display: block !important;`
-            : `position: fixed !important; top: 0 !important; left: 0 !important; width: 100% !important; display: grid !important; grid-template-columns: repeat(${cols}, minmax(0, 1fr)) !important; gap: 4px !important;`;
-
-    const labelRule = isSticker
-      ? `
-          width: ${paperMode === "sticker-50x25" ? "50mm" : "38mm"} !important;
-          height: 25mm !important;
-          padding: 1.5mm !important;
-          border: 0 !important;
-          display: flex !important;
-          flex-direction: column !important;
-          align-items: center !important;
-          justify-content: center !important;
-          text-align: center !important;
-          page-break-after: always !important;
-          break-after: page !important;
-        `
-      : `
-          border: 1px dashed #64748b !important;
-          display: flex !important;
-          flex-direction: column !important;
-          align-items: center !important;
-          justify-content: center !important;
-          text-align: center !important;
-          page-break-inside: avoid !important;
-          break-inside: avoid !important;
-        `;
-
-    return `
-      ${pageRule}
-      @media print {
-        html, body {
-          margin: 0 !important;
-          padding: 0 !important;
-          height: auto !important;
-          overflow: visible !important;
-          background: #fff !important;
-        }
-        body * {
-          visibility: hidden !important;
-        }
-        .no-print {
-          display: none !important;
-        }
-        .barcode-sheet,
-        .barcode-sheet * {
-          visibility: visible !important;
-        }
-        .barcode-sheet {
-          ${sheetRule}
-          border: 0 !important;
-          padding: 0 !important;
-          margin: 0 !important;
-          background: #fff !important;
-        }
-        .barcode-label {
-          ${labelRule}
-          box-sizing: border-box !important;
-          overflow: hidden !important;
-        }
-        .barcode-label:last-child {
-          page-break-after: auto !important;
-          break-after: auto !important;
-        }
-        .barcode-label svg {
-          display: block !important;
-          margin: 1mm auto !important;
-          max-width: 94% !important;
-          height: auto !important;
-        }
-      }
-    `;
-  }, [paperMode, isSticker, cols]);
-
-  const previewContainerClass = isThermalRoll
-    ? `mx-auto flex flex-col gap-2 bg-white p-2 border border-slate-300 ${
-        paperMode === "thermal-58" ? "w-[220px]" : "w-[300px]"
-      }`
-    : isSticker
-      ? "mx-auto flex flex-col gap-3 items-center"
-      : "grid gap-2 bg-white p-3 border border-slate-300";
-
-  const previewContainerStyle = isA4
-    ? { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }
-    : undefined;
-
-  const previewLabelClass = isSticker
-    ? `barcode-label border border-dashed border-slate-400 rounded-sm p-2 flex flex-col items-center justify-center text-center bg-white ${
-        paperMode === "sticker-50x25"
-          ? "w-[220px] h-[110px]"
-          : "w-[180px] h-[115px]"
-      }`
-    : "barcode-label border border-slate-300 rounded-sm p-2 flex flex-col items-center justify-center text-center bg-white break-inside-avoid";
-
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-3 sm:p-5 print:static print:bg-white print:p-0 print:block">
-      <div className="batch-print-root bg-white border border-slate-900 rounded-sm w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden print:max-h-none print:border-0 print:overflow-visible">
-        <div className="no-print px-4 py-3 border-b border-slate-300 flex items-center justify-between gap-3">
+    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-3 sm:p-5">
+      <div className="bg-white border border-slate-900 rounded-sm w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-300 flex items-center justify-between gap-3">
           <div>
             <div className="text-[10px] font-mono-tab uppercase tracking-widest text-slate-500">
               Code-128 Batch Sheet · A4 & Thermal
@@ -298,7 +314,7 @@ export default function BatchBarcodeModal({
           </button>
         </div>
 
-        <div className="no-print p-3 sm:p-4 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center gap-2 sm:gap-3">
+        <div className="p-3 sm:p-4 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center gap-2 sm:gap-3">
           <input
             type="text"
             value={filter}
@@ -367,15 +383,15 @@ export default function BatchBarcodeModal({
           <button
             type="button"
             disabled={labelsToPrint.length === 0}
-            onClick={() => window.print()}
+            onClick={handlePrint}
             className="inline-flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 text-xs font-bold uppercase tracking-wider rounded-sm disabled:opacity-50"
           >
             <Printer className="w-3.5 h-3.5" /> Print ({labelsToPrint.length})
           </button>
         </div>
 
-        <div className="flex-1 overflow-auto grid grid-cols-1 lg:grid-cols-12 print:block print:overflow-visible">
-          <div className="no-print lg:col-span-5 border-b lg:border-b-0 lg:border-r border-slate-200 overflow-auto max-h-[60vh] lg:max-h-none divide-y divide-slate-100">
+        <div className="flex-1 overflow-auto grid grid-cols-1 lg:grid-cols-12">
+          <div className="lg:col-span-5 border-b lg:border-b-0 lg:border-r border-slate-200 overflow-auto max-h-[60vh] lg:max-h-none divide-y divide-slate-100">
             {visibleParts.map((item) => {
               const qty = selectedQty[item.id] || 0;
               const active = qty > 0;
@@ -434,28 +450,51 @@ export default function BatchBarcodeModal({
             })}
           </div>
 
-          <div className="lg:col-span-7 p-4 bg-slate-100 overflow-auto print:bg-white print:p-0 print:overflow-visible">
+          <div className="lg:col-span-7 p-4 bg-slate-100 overflow-auto">
             {labelsToPrint.length === 0 ? (
-              <div className="no-print h-64 flex items-center justify-center text-xs font-mono-tab uppercase text-slate-500 border border-dashed border-slate-300 bg-white rounded-sm">
+              <div className="h-64 flex items-center justify-center text-xs font-mono-tab uppercase text-slate-500 border border-dashed border-slate-300 bg-white rounded-sm">
                 Select items with a barcode and set quantities to preview
               </div>
             ) : (
               <div
-                className={`print-area barcode-sheet ${previewContainerClass}`}
-                style={previewContainerStyle}
+                className={
+                  isThermalRoll
+                    ? `mx-auto flex flex-col gap-2 bg-white p-2 border border-slate-300 ${
+                        paperMode === "thermal-58" ? "w-[220px]" : "w-[300px]"
+                      }`
+                    : isSticker
+                      ? "mx-auto flex flex-col gap-3 items-center"
+                      : "grid gap-2 bg-white p-3 border border-slate-300"
+                }
+                style={
+                  isA4
+                    ? { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }
+                    : undefined
+                }
               >
                 {labelsToPrint.map(({ key, item, code }) => (
-                  <div key={key} className={previewLabelClass}>
+                  <div
+                    key={key}
+                    className={
+                      isSticker
+                        ? `border border-dashed border-slate-400 rounded-sm p-2 flex flex-col items-center justify-center text-center bg-white ${
+                            paperMode === "sticker-50x25"
+                              ? "w-[220px] h-[110px]"
+                              : "w-[180px] h-[115px]"
+                          }`
+                        : "border border-slate-300 rounded-sm p-2 flex flex-col items-center justify-center text-center bg-white break-inside-avoid"
+                    }
+                  >
                     {showShop && shopName && (
-                      <div className="w-full text-[8px] font-mono-tab uppercase tracking-wider text-slate-600 truncate text-center">
+                      <div className="w-full text-[8px] font-mono-tab uppercase tracking-wider text-slate-600 truncate">
                         {shopName}
                       </div>
                     )}
-                    <div className="w-full font-bold text-slate-900 leading-tight line-clamp-2 text-center text-[10px] my-0.5">
+                    <div className="w-full font-bold text-slate-900 leading-tight line-clamp-2 text-[10px] my-0.5">
                       {item.name}
                     </div>
-                    <Code128Bars code={code} height={isSticker ? 24 : 30} />
-                    <div className="w-full flex items-center justify-center gap-2 text-[9px] font-mono-tab mt-0.5 text-center">
+                    <Code128Bars code={code} height={isSticker ? 22 : 30} />
+                    <div className="w-full flex items-center justify-center gap-2 text-[9px] font-mono-tab mt-0.5">
                       <span className="truncate">{code}</span>
                       {showPrice && (
                         <span className="font-bold shrink-0">
@@ -469,8 +508,6 @@ export default function BatchBarcodeModal({
             )}
           </div>
         </div>
-
-        <style>{printCSS}</style>
       </div>
     </div>
   );
